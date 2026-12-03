@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Smartphone } from 'lucide-react';
 import { GameHud } from './components/GameHud.tsx';
 import { LobbyScreen } from './components/LobbyScreen.tsx';
 import { MainMenu } from './components/MainMenu.tsx';
@@ -59,9 +60,39 @@ const INITIAL_HUD: HudTelemetry = {
   practiceHeadshots: 0,
 };
 
-function detectTouchDevice(): boolean {
+function detectMobileDevice(): boolean {
   if (typeof window === 'undefined') return false;
-  return 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+  const ua = navigator.userAgent || '';
+  const isMobileUa =
+    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile|Tablet/i.test(ua) ||
+    (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1 && window.matchMedia?.('(pointer: coarse)').matches);
+  const hasCoarsePrimary = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  const hasFinePointer = window.matchMedia?.('(pointer: fine)').matches ?? false;
+  const isSmallViewport = Math.min(window.innerWidth, window.innerHeight) <= 900;
+  return Boolean(isMobileUa || (hasCoarsePrimary && !hasFinePointer && isSmallViewport));
+}
+
+async function requestMobileLandscape(): Promise<boolean> {
+  if (typeof window === 'undefined' || !detectMobileDevice()) return false;
+  try {
+    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      await document.documentElement.requestFullscreen();
+    }
+  } catch {
+    // Fullscreen may not be supported (e.g., iOS Safari)
+  }
+  try {
+    const orientation = screen.orientation as ScreenOrientation & {
+      lock?: (orientation: string) => Promise<void>;
+    };
+    if (orientation && typeof orientation.lock === 'function') {
+      await orientation.lock('landscape');
+      return true;
+    }
+  } catch {
+    // Fallback handled by the portrait rotate overlay
+  }
+  return false;
 }
 
 function getInitialJoinCode(): string {
@@ -82,6 +113,12 @@ export default function App() {
   const mpRef = useRef<MultiplayerClient | null>(null);
   const soundRef = useRef<SoundEngine | null>(null);
 
+  const [isMobileDevice] = useState<boolean>(() => detectMobileDevice());
+  const [isPortrait, setIsPortrait] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false,
+  );
+  const [portraitDismissed, setPortraitDismissed] = useState(false);
+
   const [loading, setLoading] = useState<{ active: boolean; percent: number; label: string }>({
     active: true,
     percent: 15,
@@ -97,7 +134,7 @@ export default function App() {
   const [previewMapId, setPreviewMapId] = useState<MapId>('outpost_ridge');
   const [settings, setSettings] = useState<UserSettings>(() => ({
     ...DEFAULT_USER_SETTINGS,
-    showMobileControls: detectTouchDevice(),
+    showMobileControls: detectMobileDevice(),
   }));
 
   const [connected, setConnected] = useState(false);
@@ -287,6 +324,23 @@ export default function App() {
     return () => window.clearInterval(id);
   }, []);
 
+  // Track mobile orientation changes so rotate prompt hides immediately in landscape
+  useEffect(() => {
+    const syncOrientation = () => {
+      const portraitNow = window.innerHeight > window.innerWidth;
+      setIsPortrait(portraitNow);
+      if (!portraitNow) {
+        setPortraitDismissed(false);
+      }
+    };
+    window.addEventListener('resize', syncOrientation);
+    window.addEventListener('orientationchange', syncOrientation);
+    return () => {
+      window.removeEventListener('resize', syncOrientation);
+      window.removeEventListener('orientationchange', syncOrientation);
+    };
+  }, []);
+
   const handleSettingsChange = (next: UserSettings) => {
     setSettings(next);
     engineRef.current?.updateSettings(next);
@@ -296,13 +350,16 @@ export default function App() {
     soundRef.current?.playUiClick();
     setSettingsOpen(false);
     setHudEditorOpen(true);
+    if (isMobileDevice) {
+      void requestMobileLandscape();
+    }
   };
 
   const handleSaveMobileHudLayout = (next: MobileHudLayout) => {
     soundRef.current?.playUiClick();
     setMobileHudLayout(next);
     saveMobileHudLayout(next);
-    if (!settings.showMobileControls) {
+    if (isMobileDevice && !settings.showMobileControls) {
       const updated = { ...settings, showMobileControls: true };
       setSettings(updated);
       engineRef.current?.updateSettings(updated);
@@ -346,6 +403,10 @@ export default function App() {
     setRoom(res.room);
 
     if (res.room.phase === 'playing' || res.room.phase === 'countdown') {
+      if (isMobileDevice) {
+        setPortraitDismissed(false);
+        void requestMobileLandscape();
+      }
       const me = res.room.players.find((p) => p.id === myId);
       engineRef.current?.setMode('multiplayer', {
         mapId: res.room.settings.mapId,
@@ -362,6 +423,10 @@ export default function App() {
 
   const handleStartPractice = () => {
     soundRef.current?.playUiClick();
+    if (isMobileDevice) {
+      setPortraitDismissed(false);
+      void requestMobileLandscape();
+    }
     setError(null);
     setPaused(false);
     setKillFeed([]);
@@ -390,6 +455,9 @@ export default function App() {
 
   const handleToggleReady = (ready: boolean) => {
     soundRef.current?.playUiClick();
+    if (ready && isMobileDevice) {
+      void requestMobileLandscape();
+    }
     mpRef.current?.setReady(ready);
   };
 
@@ -410,6 +478,10 @@ export default function App() {
 
   const handleStartMatch = async () => {
     soundRef.current?.playUiClick();
+    if (isMobileDevice) {
+      setPortraitDismissed(false);
+      void requestMobileLandscape();
+    }
     setError(null);
     const res = await mpRef.current?.startMatch();
     if (res && !res.ok && res.error) setError(res.error);
@@ -590,6 +662,44 @@ export default function App() {
       )}
 
       {howToPlayOpen && <HowToPlayModal onClose={() => setHowToPlayOpen(false)} />}
+
+      {/* Mobile Portrait Rotate-to-Landscape Overlay */}
+      {isMobileDevice &&
+        isPortrait &&
+        !portraitDismissed &&
+        (screen === 'playing' || screen === 'practice' || hudEditorOpen) && (
+          <div className="fixed inset-0 z-[60] flex items-center justify-center p-6 bg-[#070A10]/96 text-center">
+            <div className="w-full max-w-xs rounded-xl bg-[#0D121B] border border-white/12 p-6 shadow-2xl space-y-4">
+              <div className="mx-auto w-14 h-14 rounded-xl bg-[#E5A024]/15 border border-[#E5A024]/40 flex items-center justify-center">
+                <Smartphone className="w-7 h-7 text-[#E5A024] -rotate-90 transition-transform" />
+              </div>
+              <div>
+                <h2 className="font-display text-lg font-bold tracking-wide text-white">
+                  Rotate to Landscape
+                </h2>
+                <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
+                  Turn your phone sideways for full widescreen sniper optics and comfortable two-thumb controls.
+                </p>
+              </div>
+              <div className="space-y-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void requestMobileLandscape()}
+                  className="w-full h-10 rounded-lg bg-[#E5A024] hover:bg-[#F2AF32] text-slate-950 font-display font-bold text-xs tracking-wider cursor-pointer"
+                >
+                  Enter Landscape Fullscreen
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPortraitDismissed(true)}
+                  className="w-full h-9 rounded-lg bg-transparent hover:bg-white/5 text-slate-400 hover:text-slate-200 text-xs cursor-pointer"
+                >
+                  Continue in Portrait
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
     </div>
   );
 }
