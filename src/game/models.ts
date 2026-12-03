@@ -15,8 +15,6 @@ export interface OperatorRig {
   muzzleAnchor: THREE.Object3D;
   scopeGlint: THREE.Sprite;
   shieldRing: THREE.Mesh;
-  hpBarFill: THREE.Mesh;
-  hpBarGroup: THREE.Group;
   dispose: () => void;
 }
 
@@ -104,8 +102,6 @@ interface SharedOperatorGeos {
   knifeBlade: THREE.BoxGeometry;
   knifeEdge: THREE.ConeGeometry;
   shieldRing: THREE.RingGeometry;
-  hpBg: THREE.PlaneGeometry;
-  hpFill: THREE.PlaneGeometry;
 }
 
 let sharedOpGeos: SharedOperatorGeos | null = null;
@@ -145,8 +141,6 @@ function getOperatorGeos(): SharedOperatorGeos {
       knifeBlade: new THREE.BoxGeometry(0.016, 0.052, 0.28),
       knifeEdge: new THREE.ConeGeometry(0.032, 0.1, 4),
       shieldRing: new THREE.RingGeometry(0.55, 0.68, 20),
-      hpBg: new THREE.PlaneGeometry(0.92, 0.09),
-      hpFill: new THREE.PlaneGeometry(0.88, 0.055),
     };
   }
   return sharedOpGeos;
@@ -455,17 +449,6 @@ export function createOperatorRig(
   shieldRing.visible = false;
   root.add(shieldRing);
 
-  // Mini Health Bar for remote opponents (line-of-sight only; no floating enemy nameplates)
-  const hpBarGroup = new THREE.Group();
-  hpBarGroup.position.set(0, 1.98, 0);
-  const hpBgMat = trackMat(new THREE.MeshBasicMaterial({ color: 0x0f172a, side: THREE.DoubleSide }));
-  const hpFillMat = trackMat(new THREE.MeshBasicMaterial({ color: 0x22c55e, side: THREE.DoubleSide }));
-  const hpBg = new THREE.Mesh(geos.hpBg, hpBgMat);
-  const hpBarFill = new THREE.Mesh(geos.hpFill, hpFillMat);
-  hpBarFill.position.z = 0.004;
-  hpBarGroup.add(hpBg, hpBarFill);
-  root.add(hpBarGroup);
-
   return {
     root,
     pelvis,
@@ -478,8 +461,6 @@ export function createOperatorRig(
     muzzleAnchor,
     scopeGlint,
     shieldRing,
-    hpBarFill,
-    hpBarGroup,
     dispose: () => {
       for (const m of localMats) m.dispose();
     },

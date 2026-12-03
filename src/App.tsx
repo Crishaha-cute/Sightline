@@ -238,7 +238,10 @@ export default function App() {
     hitTimeoutRef.current = window.setTimeout(() => setHitMarker(null), 240);
 
     if (noticeTimeoutRef.current) window.clearTimeout(noticeTimeoutRef.current);
-    noticeTimeoutRef.current = window.setTimeout(() => setLastHitNotice(null), 1650);
+    noticeTimeoutRef.current = window.setTimeout(
+      () => setLastHitNotice(null),
+      hit.eliminated ? 4000 : 1650,
+    );
   }, []);
 
   // Initialize SoundEngine, Three.js SniperGameEngine, and Socket.IO MultiplayerClient once
@@ -407,12 +410,12 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Automatically expire old kill feed entries every 2s
+  // Automatically expire kill feed entries after 4 seconds
   useEffect(() => {
     const id = window.setInterval(() => {
-      const cutoff = Date.now() - 6500;
-      setKillFeed((prev) => prev.filter((k) => k.timestamp > cutoff));
-    }, 2000);
+      const cutoff = Date.now() - 4000;
+      setKillFeed((prev) => (prev.length === 0 ? prev : prev.filter((k) => k.timestamp > cutoff)));
+    }, 500);
     return () => window.clearInterval(id);
   }, []);
 

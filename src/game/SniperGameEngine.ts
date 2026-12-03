@@ -1332,8 +1332,6 @@ export class SniperGameEngine {
       this.localRig.dispose();
     }
     this.localRig = createOperatorRig(this.localName, this.localColor, this.materials);
-    // Hide own HP bar
-    this.localRig.hpBarGroup.visible = false;
     this.scene.add(this.localRig.root);
   }
 
@@ -2220,17 +2218,6 @@ export class SniperGameEngine {
         rv.rig.scopeGlint.visible = rv.state.aiming && rv.state.zoomLevel >= 1;
       }
       rv.rig.shieldRing.visible = rv.state.spawnProtected;
-
-      // Keep floating health bar snug above crouched/leaned head
-      rv.rig.hpBarGroup.position.set(rl * 0.36, 1.98 - rc * 0.48, 0);
-
-      // Update floating health bar
-      const hpRatio = Math.max(0, Math.min(1, rv.state.hp / SNIPER_CONFIG.maxHealth));
-      rv.rig.hpBarFill.scale.x = Math.max(0.001, hpRatio);
-      rv.rig.hpBarFill.position.x = -(1 - hpRatio) * 0.44;
-      const fillMat = rv.rig.hpBarFill.material as THREE.MeshBasicMaterial;
-      fillMat.color.setHex(hpRatio > 0.5 ? 0x22c55e : hpRatio > 0.25 ? 0xe5a024 : 0xef4444);
-      rv.rig.hpBarGroup.lookAt(this.camera.position);
     }
 
     // 7. Update Third-Person Over-The-Shoulder / Scoped Sniper Camera
