@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { groundHeightAt, type MapBlock, type MapDefinition } from '../shared/maps.ts';
 import type { MaterialLibrary } from './materials.ts';
 
@@ -100,6 +101,80 @@ function createNameplateSprite(name: string, accentColor: string): THREE.Sprite 
   return sprite;
 }
 
+interface SharedOperatorGeos {
+  contactShadow: THREE.CircleGeometry;
+  thigh: THREE.BoxGeometry;
+  kneePad: THREE.BoxGeometry;
+  shin: THREE.BoxGeometry;
+  boot: THREE.BoxGeometry;
+  pelvis: THREE.BoxGeometry;
+  torso: THREE.BoxGeometry;
+  vest: THREE.BoxGeometry;
+  chestTrim: THREE.BoxGeometry;
+  pack: THREE.BoxGeometry;
+  shoulder: THREE.BoxGeometry;
+  leftArm: THREE.BoxGeometry;
+  rightArm: THREE.BoxGeometry;
+  head: THREE.SphereGeometry;
+  helmet: THREE.SphereGeometry;
+  visor: THREE.BoxGeometry;
+  helmetStrip: THREE.BoxGeometry;
+  receiver: THREE.BoxGeometry;
+  stock: THREE.BoxGeometry;
+  cheekRest: THREE.BoxGeometry;
+  barrel: THREE.CylinderGeometry;
+  muzzleBrake: THREE.BoxGeometry;
+  magazine: THREE.BoxGeometry;
+  scopeTube: THREE.CylinderGeometry;
+  scopeBell: THREE.CylinderGeometry;
+  lens: THREE.CircleGeometry;
+  bipod: THREE.CylinderGeometry;
+  boltHandle: THREE.CylinderGeometry;
+  shieldRing: THREE.RingGeometry;
+  hpBg: THREE.PlaneGeometry;
+  hpFill: THREE.PlaneGeometry;
+}
+
+let sharedOpGeos: SharedOperatorGeos | null = null;
+function getOperatorGeos(): SharedOperatorGeos {
+  if (!sharedOpGeos) {
+    sharedOpGeos = {
+      contactShadow: new THREE.CircleGeometry(0.45, 14),
+      thigh: new THREE.BoxGeometry(0.18, 0.42, 0.2),
+      kneePad: new THREE.BoxGeometry(0.16, 0.12, 0.08),
+      shin: new THREE.BoxGeometry(0.15, 0.34, 0.17),
+      boot: new THREE.BoxGeometry(0.17, 0.14, 0.28),
+      pelvis: new THREE.BoxGeometry(0.44, 0.18, 0.26),
+      torso: new THREE.BoxGeometry(0.48, 0.52, 0.28),
+      vest: new THREE.BoxGeometry(0.51, 0.42, 0.33),
+      chestTrim: new THREE.BoxGeometry(0.28, 0.06, 0.35),
+      pack: new THREE.BoxGeometry(0.32, 0.38, 0.16),
+      shoulder: new THREE.BoxGeometry(0.16, 0.16, 0.18),
+      leftArm: new THREE.BoxGeometry(0.13, 0.13, 0.52),
+      rightArm: new THREE.BoxGeometry(0.13, 0.13, 0.44),
+      head: new THREE.SphereGeometry(0.16, 10, 8),
+      helmet: new THREE.SphereGeometry(0.19, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.62),
+      visor: new THREE.BoxGeometry(0.24, 0.08, 0.09),
+      helmetStrip: new THREE.BoxGeometry(0.05, 0.06, 0.34),
+      receiver: new THREE.BoxGeometry(0.075, 0.1, 0.54),
+      stock: new THREE.BoxGeometry(0.065, 0.12, 0.34),
+      cheekRest: new THREE.BoxGeometry(0.055, 0.045, 0.18),
+      barrel: new THREE.CylinderGeometry(0.022, 0.028, 0.92, 8),
+      muzzleBrake: new THREE.BoxGeometry(0.055, 0.048, 0.13),
+      magazine: new THREE.BoxGeometry(0.05, 0.14, 0.12),
+      scopeTube: new THREE.CylinderGeometry(0.032, 0.028, 0.38, 8),
+      scopeBell: new THREE.CylinderGeometry(0.042, 0.032, 0.1, 8),
+      lens: new THREE.CircleGeometry(0.036, 8),
+      bipod: new THREE.CylinderGeometry(0.01, 0.01, 0.24, 5),
+      boltHandle: new THREE.CylinderGeometry(0.01, 0.01, 0.08, 5),
+      shieldRing: new THREE.RingGeometry(0.55, 0.68, 20),
+      hpBg: new THREE.PlaneGeometry(0.92, 0.09),
+      hpFill: new THREE.PlaneGeometry(0.88, 0.055),
+    };
+  }
+  return sharedOpGeos;
+}
+
 /**
  * Builds a composite multi-part Tactical Sniper Operator + M98 Bolt-Action Sniper Rifle.
  * Grounded at bottom-center pivot (y = 0 at boot soles).
@@ -110,13 +185,9 @@ export function createOperatorRig(
   mats: MaterialLibrary,
 ): OperatorRig {
   const root = new THREE.Group();
-  const localGeos: THREE.BufferGeometry[] = [];
+  const geos = getOperatorGeos();
   const localMats: THREE.Material[] = [];
 
-  const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
-    localGeos.push(g);
-    return g;
-  };
   const trackMat = <T extends THREE.Material>(m: T): T => {
     localMats.push(m);
     return m;
@@ -171,7 +242,7 @@ export function createOperatorRig(
       depthWrite: false,
     }),
   );
-  const contactShadow = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(0.45, 18)), shadowMat);
+  const contactShadow = new THREE.Mesh(geos.contactShadow, shadowMat);
   contactShadow.rotation.x = -Math.PI / 2;
   contactShadow.position.y = 0.02;
   root.add(contactShadow);
@@ -181,23 +252,20 @@ export function createOperatorRig(
     const leg = new THREE.Group();
     leg.position.set(sideX, 0.78, 0);
 
-    const thigh = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.18, 0.42, 0.2)), suitMat);
+    const thigh = new THREE.Mesh(geos.thigh, suitMat);
     thigh.position.y = -0.21;
-    thigh.castShadow = true;
     leg.add(thigh);
 
-    const kneePad = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.16, 0.12, 0.08)), armorMat);
+    const kneePad = new THREE.Mesh(geos.kneePad, armorMat);
     kneePad.position.set(0, -0.4, -0.1);
     leg.add(kneePad);
 
-    const shin = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.15, 0.34, 0.17)), suitMat);
+    const shin = new THREE.Mesh(geos.shin, suitMat);
     shin.position.y = -0.56;
-    shin.castShadow = true;
     leg.add(shin);
 
-    const boot = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.17, 0.14, 0.28)), bootMat);
+    const boot = new THREE.Mesh(geos.boot, bootMat);
     boot.position.set(0, -0.71, -0.04);
-    boot.castShadow = true;
     leg.add(boot);
 
     return leg;
@@ -208,9 +276,8 @@ export function createOperatorRig(
   root.add(leftLeg, rightLeg);
 
   // Pelvis / Tactical Belt
-  const pelvis = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.44, 0.18, 0.26)), armorMat);
+  const pelvis = new THREE.Mesh(geos.pelvis, armorMat);
   pelvis.position.y = 0.84;
-  pelvis.castShadow = true;
   root.add(pelvis);
 
   // Upper body group (rotates slightly with pitch)
@@ -218,47 +285,43 @@ export function createOperatorRig(
   upperBody.position.set(0, 0.92, 0);
   root.add(upperBody);
 
-  // Torso + Plate Carrier Vest
-  const torso = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.48, 0.52, 0.28)), suitMat);
+  // Torso + Plate Carrier Vest (primary shadow silhouette)
+  const torso = new THREE.Mesh(geos.torso, suitMat);
   torso.position.y = 0.26;
   torso.castShadow = true;
   upperBody.add(torso);
 
-  const vest = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.51, 0.42, 0.33)), armorMat);
+  const vest = new THREE.Mesh(geos.vest, armorMat);
   vest.position.y = 0.28;
-  vest.castShadow = true;
   upperBody.add(vest);
 
   // Team accent shoulder trim strips & chest patch
-  const chestTrim = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.28, 0.06, 0.35)), accentMat);
+  const chestTrim = new THREE.Mesh(geos.chestTrim, accentMat);
   chestTrim.position.y = 0.4;
   upperBody.add(chestTrim);
 
   // Tactical backpack
-  const pack = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.32, 0.38, 0.16)), armorMat);
+  const pack = new THREE.Mesh(geos.pack, armorMat);
   pack.position.set(0, 0.28, 0.22);
-  pack.castShadow = true;
   upperBody.add(pack);
 
   // Shoulders & Arms gripping the sniper rifle
-  const leftShoulder = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.16, 0.16, 0.18)), accentMat);
+  const leftShoulder = new THREE.Mesh(geos.shoulder, accentMat);
   leftShoulder.position.set(-0.31, 0.44, -0.02);
   upperBody.add(leftShoulder);
 
-  const rightShoulder = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.16, 0.16, 0.18)), accentMat);
+  const rightShoulder = new THREE.Mesh(geos.shoulder, accentMat);
   rightShoulder.position.set(0.31, 0.44, -0.02);
   upperBody.add(rightShoulder);
 
-  const leftArm = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.13, 0.13, 0.52)), suitMat);
+  const leftArm = new THREE.Mesh(geos.leftArm, suitMat);
   leftArm.position.set(-0.18, 0.33, -0.26);
   leftArm.rotation.y = -0.35;
-  leftArm.castShadow = true;
   upperBody.add(leftArm);
 
-  const rightArm = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.13, 0.13, 0.44)), suitMat);
+  const rightArm = new THREE.Mesh(geos.rightArm, suitMat);
   rightArm.position.set(0.24, 0.32, -0.18);
   rightArm.rotation.y = 0.14;
-  rightArm.castShadow = true;
   upperBody.add(rightArm);
 
   // Head + Tactical Recon Helmet + Visor
@@ -266,26 +329,22 @@ export function createOperatorRig(
   headGroup.position.set(0, 0.64, 0);
   upperBody.add(headGroup);
 
-  const headMesh = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.16, 14, 12)), armorMat);
+  const headMesh = new THREE.Mesh(geos.head, armorMat);
   headMesh.castShadow = true;
   headGroup.add(headMesh);
 
   // Helmet dome
-  const helmet = new THREE.Mesh(
-    trackGeo(new THREE.SphereGeometry(0.19, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.62)),
-    armorMat,
-  );
+  const helmet = new THREE.Mesh(geos.helmet, armorMat);
   helmet.position.y = 0.03;
-  helmet.castShadow = true;
   headGroup.add(helmet);
 
   // Glowing tactical optic visor facing -Z
-  const visor = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.24, 0.08, 0.09)), visorMat);
+  const visor = new THREE.Mesh(geos.visor, visorMat);
   visor.position.set(0, 0.01, -0.14);
   headGroup.add(visor);
 
   // Helmet accent strip
-  const helmetStrip = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.05, 0.06, 0.34)), accentMat);
+  const helmetStrip = new THREE.Mesh(geos.helmetStrip, accentMat);
   helmetStrip.position.set(0, 0.19, 0.01);
   headGroup.add(helmetStrip);
 
@@ -295,66 +354,65 @@ export function createOperatorRig(
   upperBody.add(rifleGroup);
 
   // 1. Main Receiver
-  const receiver = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.075, 0.1, 0.54)), mats.gunPolymer);
-  receiver.castShadow = true;
+  const receiver = new THREE.Mesh(geos.receiver, mats.gunPolymer);
   rifleGroup.add(receiver);
 
   // 2. Buttstock + Cheek Rest
-  const stock = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.065, 0.12, 0.34)), mats.gunPolymer);
+  const stock = new THREE.Mesh(geos.stock, mats.gunPolymer);
   stock.position.set(0, -0.02, 0.38);
   rifleGroup.add(stock);
 
-  const cheekRest = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.055, 0.045, 0.18)), accentMat);
+  const cheekRest = new THREE.Mesh(geos.cheekRest, accentMat);
   cheekRest.position.set(0, 0.05, 0.34);
   rifleGroup.add(cheekRest);
 
   // 3. Long Fluted Precision Barrel
-  const barrel = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.022, 0.028, 0.92, 10)), mats.gunMetal);
+  const barrel = new THREE.Mesh(geos.barrel, mats.gunMetal);
   barrel.rotation.x = Math.PI / 2;
   barrel.position.set(0, 0.025, -0.68);
   barrel.castShadow = true;
   rifleGroup.add(barrel);
 
   // 4. Tactical Muzzle Brake
-  const muzzleBrake = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.055, 0.048, 0.13)), mats.gunMetal);
+  const muzzleBrake = new THREE.Mesh(geos.muzzleBrake, mats.gunMetal);
   muzzleBrake.position.set(0, 0.025, -1.16);
   rifleGroup.add(muzzleBrake);
 
   // 5. Detachable 5-Round Box Magazine
-  const magazine = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.05, 0.14, 0.12)), mats.gunMetal);
+  const magazine = new THREE.Mesh(geos.magazine, mats.gunMetal);
   magazine.position.set(0, -0.1, -0.04);
   magazine.rotation.x = 0.12;
   rifleGroup.add(magazine);
 
   // 6. Variable-Zoom Optic Scope Tube + Mount Rings
-  const scopeTube = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.032, 0.028, 0.38, 12)), mats.gunMetal);
+  const scopeTube = new THREE.Mesh(geos.scopeTube, mats.gunMetal);
   scopeTube.rotation.x = Math.PI / 2;
   scopeTube.position.set(0, 0.11, -0.06);
   rifleGroup.add(scopeTube);
 
-  const scopeBell = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.042, 0.032, 0.1, 12)), mats.gunMetal);
+  const scopeBell = new THREE.Mesh(geos.scopeBell, mats.gunMetal);
   scopeBell.rotation.x = Math.PI / 2;
   scopeBell.position.set(0, 0.11, -0.27);
   rifleGroup.add(scopeBell);
 
   // 7. Reflective Front Objective Lens
-  const lensMesh = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(0.036, 12)), mats.scopeLens);
+  const lensMesh = new THREE.Mesh(geos.lens, mats.scopeLens);
   lensMesh.position.set(0, 0.11, -0.322);
   lensMesh.rotation.y = Math.PI;
   rifleGroup.add(lensMesh);
 
   // 8. Folded Bipod
-  const bipodL = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.01, 0.01, 0.24, 6)), mats.gunMetal);
+  const bipodL = new THREE.Mesh(geos.bipod, mats.gunMetal);
   bipodL.rotation.x = Math.PI / 2;
   bipodL.position.set(-0.045, -0.04, -0.58);
   rifleGroup.add(bipodL);
-  const bipodR = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.01, 0.01, 0.24, 6)), mats.gunMetal);
+  const bipodR = new THREE.Mesh(geos.bipod, mats.gunMetal);
   bipodR.rotation.x = Math.PI / 2;
   bipodR.position.set(0.045, -0.04, -0.58);
   rifleGroup.add(bipodR);
 
   // 9. Bolt Action Handle
-  const boltHandle = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.01, 0.01, 0.08, 6)), mats.antennaMetal);
+  const boltHandle = new THREE.Mesh(geos.boltHandle, mats.antennaMetal);
   boltHandle.rotation.z = Math.PI / 2;
   boltHandle.position.set(0.06, 0.02, 0.08);
   rifleGroup.add(boltHandle);
@@ -389,7 +447,7 @@ export function createOperatorRig(
       depthWrite: false,
     }),
   );
-  const shieldRing = new THREE.Mesh(trackGeo(new THREE.RingGeometry(0.55, 0.68, 24)), shieldRingMat);
+  const shieldRing = new THREE.Mesh(geos.shieldRing, shieldRingMat);
   shieldRing.rotation.x = -Math.PI / 2;
   shieldRing.position.y = 0.06;
   shieldRing.visible = false;
@@ -404,8 +462,8 @@ export function createOperatorRig(
   hpBarGroup.position.set(0, 1.98, 0);
   const hpBgMat = trackMat(new THREE.MeshBasicMaterial({ color: 0x0f172a, side: THREE.DoubleSide }));
   const hpFillMat = trackMat(new THREE.MeshBasicMaterial({ color: 0x22c55e, side: THREE.DoubleSide }));
-  const hpBg = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(0.92, 0.09)), hpBgMat);
-  const hpBarFill = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(0.88, 0.055)), hpFillMat);
+  const hpBg = new THREE.Mesh(geos.hpBg, hpBgMat);
+  const hpBarFill = new THREE.Mesh(geos.hpFill, hpFillMat);
   hpBarFill.position.z = 0.004;
   hpBarGroup.add(hpBg, hpBarFill);
   root.add(hpBarGroup);
@@ -425,7 +483,6 @@ export function createOperatorRig(
     hpBarFill,
     hpBarGroup,
     dispose: () => {
-      for (const g of localGeos) g.dispose();
       for (const m of localMats) m.dispose();
       (nameSprite.material as THREE.SpriteMaterial).map?.dispose();
       nameSprite.material.dispose();
@@ -470,8 +527,10 @@ function createRampGeometry(block: MapBlock): THREE.BufferGeometry {
   const t3 = [-hw, highY(-1, 1), hd];
 
   const verts: number[] = [];
+  const uvs: number[] = [];
   const pushQuad = (a: number[], b: number[], c: number[], d: number[]) => {
     verts.push(...a, ...b, ...c, ...a, ...c, ...d);
+    uvs.push(0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1);
   };
 
   // Top sloped surface (winding upward)
@@ -484,6 +543,7 @@ function createRampGeometry(block: MapBlock): THREE.BufferGeometry {
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.computeVertexNormals();
   return geo;
 }
@@ -546,11 +606,13 @@ function createSkyDome(map: MapDefinition): { mesh: THREE.Mesh; dispose: () => v
 
 /**
  * Builds the entire 3D sniper arena from the shared MapDefinition so visuals and server colliders align 1:1.
+ * Static architectural meshes are merged by material to minimize GPU draw calls for silky-smooth 60fps.
  */
 export function buildMapScene(
   map: MapDefinition,
   mats: MaterialLibrary,
   isSoftwareGl: boolean,
+  isMobile = false,
 ): { group: THREE.Group; dispose: () => void } {
   const group = new THREE.Group();
   const geosToDispose: THREE.BufferGeometry[] = [];
@@ -558,13 +620,18 @@ export function buildMapScene(
     geosToDispose.push(g);
     return g;
   };
+  const freezeStatic = (obj: THREE.Object3D) => {
+    obj.matrixAutoUpdate = false;
+    obj.updateMatrix();
+  };
 
   // 1. Procedural Sky Dome
   const sky = createSkyDome(map);
+  freezeStatic(sky.mesh);
   group.add(sky.mesh);
 
   // 2. Extended Outdoor Terrain Mesh (smoothly rises into natural cliffs/hills outside playable zone)
-  const segs = isSoftwareGl ? 64 : 96;
+  const segs = isSoftwareGl || isMobile ? 48 : 64;
   const terrainSize = map.worldHalfSize * 2;
   const terrainGeo = trackGeo(new THREE.PlaneGeometry(terrainSize, terrainSize, segs, segs));
   terrainGeo.rotateX(-Math.PI / 2);
@@ -580,6 +647,7 @@ export function buildMapScene(
     map.groundType === 'alpine' ? mats.alpineGround : mats.desertGround,
   );
   terrainMesh.receiveShadow = true;
+  freezeStatic(terrainMesh);
   group.add(terrainMesh);
 
   // Subtle tactical perimeter boundary markers (low weathered concrete bollards along playable edge)
@@ -601,95 +669,193 @@ export function buildMapScene(
   });
   postInst.instanceMatrix.needsUpdate = true;
   postInst.computeBoundingSphere();
+  freezeStatic(postInst);
   group.add(postInst);
 
-  // 3. Architectural Blocks, Rooftops, Ramps, Containers, Watchtowers, Solar Panels
+  // 3. Batch-Merged Architectural Blocks, Rooftops, Ramps, Windows, Antennas & Solar Panels
+  // Collapses ~100+ individual building/detail draw calls into ~10 batched GPU draws!
+  const batchMap = new Map<
+    string,
+    { material: THREE.Material; castShadow: boolean; receiveShadow: boolean; geos: THREE.BufferGeometry[] }
+  >();
+  const tempMat4 = new THREE.Matrix4();
+  const tempEuler = new THREE.Euler();
+  const tempQuat = new THREE.Quaternion();
+  const tempPos = new THREE.Vector3();
+  const tempScale = new THREE.Vector3(1, 1, 1);
+
+  const pushStaticGeo = (
+    key: string,
+    material: THREE.Material,
+    rawGeo: THREE.BufferGeometry,
+    px: number,
+    py: number,
+    pz: number,
+    castShadow: boolean,
+    receiveShadow: boolean,
+    rotX = 0,
+  ) => {
+    const bucketKey = `${key}_${castShadow ? 1 : 0}_${receiveShadow ? 1 : 0}`;
+    let bucket = batchMap.get(bucketKey);
+    if (!bucket) {
+      bucket = { material, castShadow, receiveShadow, geos: [] };
+      batchMap.set(bucketKey, bucket);
+    }
+    const nonIndexed = rawGeo.index ? rawGeo.toNonIndexed() : rawGeo.clone();
+    if (rawGeo.index) rawGeo.dispose();
+    else rawGeo.dispose();
+    tempPos.set(px, py, pz);
+    tempEuler.set(rotX, 0, 0);
+    tempQuat.setFromEuler(tempEuler);
+    tempMat4.compose(tempPos, tempQuat, tempScale);
+    nonIndexed.applyMatrix4(tempMat4);
+    bucket.geos.push(nonIndexed);
+  };
+
   for (const block of map.blocks) {
     if (block.kind === 'rock') {
-      // Visual rock meshes are handled by the faceted rock InstancedMesh below so rocks look organic!
       continue;
     }
 
-    const blockMat = mats.blocks[block.material] ?? mats.blocks.concrete;
+    const blockMatKey = mats.blocks[block.material] ? block.material : 'concrete';
+    const blockMat = mats.blocks[blockMatKey];
+    const casts = !isSoftwareGl && block.castShadow !== false;
 
     if (block.kind === 'ramp') {
-      const rampGeo = trackGeo(createRampGeometry(block));
-      const rampMesh = new THREE.Mesh(rampGeo, blockMat);
-      rampMesh.position.set(block.x, block.y, block.z);
-      rampMesh.castShadow = !isSoftwareGl;
-      rampMesh.receiveShadow = true;
-      group.add(rampMesh);
+      pushStaticGeo(
+        `blk_${blockMatKey}`,
+        blockMat,
+        createRampGeometry(block),
+        block.x,
+        block.y,
+        block.z,
+        !isSoftwareGl,
+        true,
+      );
       continue;
     }
 
-    const geo = trackGeo(new THREE.BoxGeometry(block.w, block.h, block.d));
-    const mesh = new THREE.Mesh(geo, blockMat);
-    mesh.position.set(block.x, block.y + block.h / 2, block.z);
-    mesh.castShadow = !isSoftwareGl && block.castShadow !== false;
-    mesh.receiveShadow = true;
-    group.add(mesh);
+    pushStaticGeo(
+      `blk_${blockMatKey}`,
+      blockMat,
+      new THREE.BoxGeometry(block.w, block.h, block.d),
+      block.x,
+      block.y + block.h / 2,
+      block.z,
+      casts,
+      true,
+    );
 
-    // Add rich architectural secondary & accent details to buildings (windows, cornice trim, comms antenna)
+    // Rich architectural secondary & accent details merged directly into material batches
     if (block.kind === 'building') {
       // Dark foundation plinth
-      const plinthGeo = trackGeo(new THREE.BoxGeometry(block.w + 0.3, 0.45, block.d + 0.3));
-      const plinth = new THREE.Mesh(plinthGeo, mats.blocks.concrete_dark);
-      plinth.position.set(block.x, block.y + 0.225, block.z);
-      plinth.receiveShadow = true;
-      group.add(plinth);
+      pushStaticGeo(
+        'blk_concrete_dark',
+        mats.blocks.concrete_dark,
+        new THREE.BoxGeometry(block.w + 0.3, 0.45, block.d + 0.3),
+        block.x,
+        block.y + 0.225,
+        block.z,
+        false,
+        true,
+      );
 
       // Recessed tactical window bands on front & back faces
       const winCount = Math.max(2, Math.floor(block.w / 4.2));
-      const winGeo = trackGeo(new THREE.BoxGeometry(1.7, 1.15, 0.14));
       for (let wi = 0; wi < winCount; wi++) {
         const wx = block.x - block.w / 2 + ((wi + 0.5) / winCount) * block.w;
         const wy = block.y + block.h * 0.58;
-        const winFront = new THREE.Mesh(winGeo, mats.windowGlass);
-        winFront.position.set(wx, wy, block.z + block.d / 2 + 0.02);
-        const winBack = new THREE.Mesh(winGeo, mats.windowGlass);
-        winBack.position.set(wx, wy, block.z - block.d / 2 - 0.02);
-        group.add(winFront, winBack);
+        pushStaticGeo(
+          'windowGlass',
+          mats.windowGlass,
+          new THREE.BoxGeometry(1.7, 1.15, 0.14),
+          wx,
+          wy,
+          block.z + block.d / 2 + 0.02,
+          false,
+          false,
+        );
+        pushStaticGeo(
+          'windowGlass',
+          mats.windowGlass,
+          new THREE.BoxGeometry(1.7, 1.15, 0.14),
+          wx,
+          wy,
+          block.z - block.d / 2 - 0.02,
+          false,
+          false,
+        );
       }
 
       // Rooftop comms antenna mast on corner
-      const mastGeo = trackGeo(new THREE.CylinderGeometry(0.05, 0.08, 3.6, 8));
-      const mast = new THREE.Mesh(mastGeo, mats.antennaMetal);
-      mast.position.set(block.x + block.w / 2 - 0.9, block.y + block.h + 1.8, block.z - block.d / 2 + 0.9);
-      group.add(mast);
-
-      const crossbarGeo = trackGeo(new THREE.BoxGeometry(1.1, 0.06, 0.06));
-      const crossbar = new THREE.Mesh(crossbarGeo, mats.antennaMetal);
-      crossbar.position.set(block.x + block.w / 2 - 0.9, block.y + block.h + 3.1, block.z - block.d / 2 + 0.9);
-      group.add(crossbar);
+      pushStaticGeo(
+        'antennaMetal',
+        mats.antennaMetal,
+        new THREE.CylinderGeometry(0.05, 0.08, 3.6, 6),
+        block.x + block.w / 2 - 0.9,
+        block.y + block.h + 1.8,
+        block.z - block.d / 2 + 0.9,
+        false,
+        false,
+      );
+      pushStaticGeo(
+        'antennaMetal',
+        mats.antennaMetal,
+        new THREE.BoxGeometry(1.1, 0.06, 0.06),
+        block.x + block.w / 2 - 0.9,
+        block.y + block.h + 3.1,
+        block.z - block.d / 2 + 0.9,
+        false,
+        false,
+      );
     }
 
-    // Add tilted glossy solar panel frame for Mesa Foundry solar collectors
+    // Tilted glossy solar panel frame for Mesa Foundry solar collectors
     if (block.kind === 'solar_panel') {
-      const topPlateGeo = trackGeo(new THREE.BoxGeometry(block.w + 0.3, 0.16, block.d + 0.5));
-      const topPlate = new THREE.Mesh(topPlateGeo, mats.blocks.solar);
-      topPlate.position.set(block.x, block.y + block.h + 0.15, block.z);
-      topPlate.rotation.x = 0.24;
-      topPlate.castShadow = !isSoftwareGl;
-      group.add(topPlate);
+      pushStaticGeo(
+        'blk_solar',
+        mats.blocks.solar,
+        new THREE.BoxGeometry(block.w + 0.3, 0.16, block.d + 0.5),
+        block.x,
+        block.y + block.h + 0.15,
+        block.z,
+        !isSoftwareGl && !isMobile,
+        true,
+        0.24,
+      );
     }
+  }
+
+  for (const bucket of batchMap.values()) {
+    if (bucket.geos.length === 0) continue;
+    const merged = mergeGeometries(bucket.geos, false);
+    for (const g of bucket.geos) g.dispose();
+    if (!merged) continue;
+    trackGeo(merged);
+    const batchMesh = new THREE.Mesh(merged, bucket.material);
+    batchMesh.castShadow = bucket.castShadow;
+    batchMesh.receiveShadow = bucket.receiveShadow;
+    freezeStatic(batchMesh);
+    group.add(batchMesh);
   }
 
   // 4. Instanced Multi-Tier Conifer Pine Trees (trunks + 3 foliage cone layers with tint variation)
   if (map.trees.length > 0) {
     const count = map.trees.length;
-    const trunkGeo = trackGeo(new THREE.CylinderGeometry(0.32, 0.48, 3.4, 7));
-    const cone1Geo = trackGeo(new THREE.ConeGeometry(2.35, 3.8, 8));
-    const cone2Geo = trackGeo(new THREE.ConeGeometry(1.85, 3.4, 8));
-    const cone3Geo = trackGeo(new THREE.ConeGeometry(1.2, 2.8, 8));
+    const trunkGeo = trackGeo(new THREE.CylinderGeometry(0.32, 0.48, 3.4, 6));
+    const cone1Geo = trackGeo(new THREE.ConeGeometry(2.35, 3.8, 7));
+    const cone2Geo = trackGeo(new THREE.ConeGeometry(1.85, 3.4, 7));
+    const cone3Geo = trackGeo(new THREE.ConeGeometry(1.2, 2.8, 7));
 
     const trunkInst = new THREE.InstancedMesh(trunkGeo, mats.treeBark, count);
     const cone1Inst = new THREE.InstancedMesh(cone1Geo, mats.pineFoliage, count);
     const cone2Inst = new THREE.InstancedMesh(cone2Geo, mats.pineFoliage, count);
     const cone3Inst = new THREE.InstancedMesh(cone3Geo, mats.pineFoliage, count);
 
-    trunkInst.castShadow = !isSoftwareGl;
-    cone1Inst.castShadow = !isSoftwareGl;
-    cone2Inst.castShadow = !isSoftwareGl;
+    const castFoliageShadow = !isSoftwareGl && !isMobile;
+    trunkInst.castShadow = castFoliageShadow;
+    cone1Inst.castShadow = castFoliageShadow;
+    cone2Inst.castShadow = false;
 
     const tintColor = new THREE.Color();
     map.trees.forEach((tree, i) => {
@@ -728,16 +894,17 @@ export function buildMapScene(
       inst.instanceMatrix.needsUpdate = true;
       if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
       inst.computeBoundingSphere();
+      freezeStatic(inst);
       group.add(inst);
     }
   }
 
-  // 5. Instanced Faceted Boulders & Canyon Monoliths
+  // 5. Instanced Faceted Boulders & Canyon Monoliths (crisp low-poly detail=0 cuts vertex load 75%)
   if (map.rocks.length > 0) {
-    const rockGeo = trackGeo(new THREE.DodecahedronGeometry(1.0, 1));
+    const rockGeo = trackGeo(new THREE.DodecahedronGeometry(1.0, 0));
     const rockMat = map.groundType === 'alpine' ? mats.rockAlpine : mats.rockDesert;
     const rockInst = new THREE.InstancedMesh(rockGeo, rockMat, map.rocks.length);
-    rockInst.castShadow = !isSoftwareGl;
+    rockInst.castShadow = !isSoftwareGl && !isMobile;
     rockInst.receiveShadow = true;
 
     const tintColor = new THREE.Color();
@@ -760,6 +927,7 @@ export function buildMapScene(
     rockInst.instanceMatrix.needsUpdate = true;
     if (rockInst.instanceColor) rockInst.instanceColor.needsUpdate = true;
     rockInst.computeBoundingSphere();
+    freezeStatic(rockInst);
     group.add(rockInst);
   }
 
@@ -772,8 +940,50 @@ export function buildMapScene(
   };
 }
 
+interface SharedPracticeAssets {
+  steelMat: THREE.MeshStandardMaterial;
+  plateMat: THREE.MeshStandardMaterial;
+  bullseyeMat: THREE.MeshStandardMaterial;
+  headMat: THREE.MeshStandardMaterial;
+  standGeo: THREE.BoxGeometry;
+  postGeo: THREE.CylinderGeometry;
+  bodyGeo: THREE.BoxGeometry;
+  centerGeo: THREE.CylinderGeometry;
+  headGeo: THREE.CylinderGeometry;
+}
+
+let sharedPracticeAssets: SharedPracticeAssets | null = null;
+function getPracticeAssets(): SharedPracticeAssets {
+  if (!sharedPracticeAssets) {
+    sharedPracticeAssets = {
+      steelMat: new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.45, metalness: 0.72 }),
+      plateMat: new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.4, metalness: 0.55 }),
+      bullseyeMat: new THREE.MeshStandardMaterial({
+        color: 0xe5a024,
+        roughness: 0.3,
+        metalness: 0.4,
+        emissive: 0xe5a024,
+        emissiveIntensity: 0.25,
+      }),
+      headMat: new THREE.MeshStandardMaterial({
+        color: 0xef4444,
+        roughness: 0.35,
+        metalness: 0.45,
+        emissive: 0xef4444,
+        emissiveIntensity: 0.2,
+      }),
+      standGeo: new THREE.BoxGeometry(0.7, 0.14, 0.5),
+      postGeo: new THREE.CylinderGeometry(0.06, 0.06, 0.85, 6),
+      bodyGeo: new THREE.BoxGeometry(0.68, 0.82, 0.12),
+      centerGeo: new THREE.CylinderGeometry(0.14, 0.14, 0.14, 12),
+      headGeo: new THREE.CylinderGeometry(0.19, 0.19, 0.12, 12),
+    };
+  }
+  return sharedPracticeAssets;
+}
+
 /**
- * Builds armored steel silhouette targets for Solo Practice Range warmup.
+ * Builds armored steel silhouette targets for Solo Practice Range warmup (shared GPU buffers).
  */
 export function createPracticeTarget(
   id: string,
@@ -786,45 +996,19 @@ export function createPracticeTarget(
   phase: number,
 ): PracticeTargetRig {
   const root = new THREE.Group();
-  const geos: THREE.BufferGeometry[] = [];
-  const mats: THREE.Material[] = [];
+  const a = getPracticeAssets();
 
-  const steelMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.45, metalness: 0.72 });
-  const plateMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.4, metalness: 0.55 });
-  const bullseyeMat = new THREE.MeshStandardMaterial({
-    color: 0xe5a024,
-    roughness: 0.3,
-    metalness: 0.4,
-    emissive: 0xe5a024,
-    emissiveIntensity: 0.25,
-  });
-  const headMat = new THREE.MeshStandardMaterial({
-    color: 0xef4444,
-    roughness: 0.35,
-    metalness: 0.45,
-    emissive: 0xef4444,
-    emissiveIntensity: 0.2,
-  });
-  mats.push(steelMat, plateMat, bullseyeMat, headMat);
-
-  const standGeo = new THREE.BoxGeometry(0.7, 0.14, 0.5);
-  const postGeo = new THREE.CylinderGeometry(0.06, 0.06, 0.85, 8);
-  const bodyGeo = new THREE.BoxGeometry(0.68, 0.82, 0.12);
-  const centerGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.14, 16);
-  const headGeo = new THREE.CylinderGeometry(0.19, 0.19, 0.12, 16);
-  geos.push(standGeo, postGeo, bodyGeo, centerGeo, headGeo);
-
-  const stand = new THREE.Mesh(standGeo, steelMat);
+  const stand = new THREE.Mesh(a.standGeo, a.steelMat);
   stand.position.y = 0.07;
-  const post = new THREE.Mesh(postGeo, steelMat);
+  const post = new THREE.Mesh(a.postGeo, a.steelMat);
   post.position.y = 0.45;
-  const body = new THREE.Mesh(bodyGeo, plateMat);
+  const body = new THREE.Mesh(a.bodyGeo, a.plateMat);
   body.position.y = 1.02;
   body.castShadow = true;
-  const center = new THREE.Mesh(centerGeo, bullseyeMat);
+  const center = new THREE.Mesh(a.centerGeo, a.bullseyeMat);
   center.rotation.x = Math.PI / 2;
   center.position.y = 1.02;
-  const head = new THREE.Mesh(headGeo, headMat);
+  const head = new THREE.Mesh(a.headGeo, a.headMat);
   head.rotation.x = Math.PI / 2;
   head.position.y = 1.58;
   head.castShadow = true;
@@ -846,8 +1030,7 @@ export function createPracticeTarget(
     alive: true,
     respawnAt: 0,
     dispose: () => {
-      for (const g of geos) g.dispose();
-      for (const m of mats) m.dispose();
+      // Shared GPU geometries & materials persist cleanly across target respawns
     },
   };
 }

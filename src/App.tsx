@@ -117,7 +117,6 @@ export default function App() {
   const [isPortrait, setIsPortrait] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false,
   );
-  const [portraitDismissed, setPortraitDismissed] = useState(false);
 
   const [loading, setLoading] = useState<{ active: boolean; percent: number; label: string }>({
     active: true,
@@ -132,10 +131,14 @@ export default function App() {
   const [nickname, setNickname] = useState<string>(() => generateDefaultNickname());
   const [initialJoinCode] = useState<string>(() => getInitialJoinCode());
   const [previewMapId, setPreviewMapId] = useState<MapId>('outpost_ridge');
-  const [settings, setSettings] = useState<UserSettings>(() => ({
-    ...DEFAULT_USER_SETTINGS,
-    showMobileControls: detectMobileDevice(),
-  }));
+  const [settings, setSettings] = useState<UserSettings>(() => {
+    const mobile = detectMobileDevice();
+    return {
+      ...DEFAULT_USER_SETTINGS,
+      graphicsQuality: mobile ? 'medium' : DEFAULT_USER_SETTINGS.graphicsQuality,
+      showMobileControls: mobile,
+    };
+  });
 
   const [connected, setConnected] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -147,9 +150,13 @@ export default function App() {
   localPlayerIdRef.current = localPlayerId;
 
   const [worldPlayers, setWorldPlayers] = useState<PlayerNetState[]>([]);
+  const latestWorldPlayersRef = useRef<PlayerNetState[]>([]);
   const [modeState, setModeState] = useState<ModeWorldState | null>(null);
+  const lastModeSigRef = useRef<string>('');
   const [timeRemaining, setTimeRemaining] = useState<number>(300);
+  const lastTimeSecRef = useRef<number>(300);
   const [countdownSec, setCountdownSec] = useState<number>(0);
+  const lastCountdownRef = useRef<number>(0);
   const [hud, setHud] = useState<HudTelemetry>(INITIAL_HUD);
   const [killFeed, setKillFeed] = useState<KillFeedEntry[]>([]);
   const [hitMarker, setHitMarker] = useState<{ headshot: boolean; eliminated: boolean; key: number } | null>(null);
@@ -160,6 +167,8 @@ export default function App() {
 
   const [paused, setPaused] = useState(false);
   const [scoreboardOpen, setScoreboardOpen] = useState(false);
+  const scoreboardOpenRef = useRef(false);
+  scoreboardOpenRef.current = scoreboardOpen;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [howToPlayOpen, setHowToPlayOpen] = useState(false);
   const [mobileHudLayout, setMobileHudLayout] = useState<MobileHudLayout>(() => loadMobileHudLayout());
@@ -189,27 +198,34 @@ export default function App() {
     sound.setSettings(settings.masterVolume, settings.muted);
     soundRef.current = sound;
 
-    const engine = new SniperGameEngine(mount, sound, settings, {
-      onHudUpdate: (nextHud) => setHud(nextHud),
-      onSendInput: (input) => mpRef.current?.sendInput(input),
-      onSendShoot: (dir) => mpRef.current?.sendShoot(dir),
-      onSendReload: () => mpRef.current?.sendReload(),
-      onPauseRequested: () => {
-        if (screenRef.current === 'playing' || screenRef.current === 'practice') {
-          setPaused(true);
-          engineRef.current?.setPaused(true);
-        }
+    const engine = new SniperGameEngine(
+      mount,
+      sound,
+      settings,
+      {
+        onHudUpdate: (nextHud) => setHud(nextHud),
+        onSendInput: (input) => mpRef.current?.sendInput(input),
+        onSendShoot: (dir) => mpRef.current?.sendShoot(dir),
+        onSendReload: () => mpRef.current?.sendReload(),
+        onPauseRequested: () => {
+          if (screenRef.current === 'playing' || screenRef.current === 'practice') {
+            setPaused(true);
+            engineRef.current?.setPaused(true);
+          }
+        },
+        onScoreboardToggle: (open) => {
+          if (screenRef.current === 'playing') {
+            if (open) setWorldPlayers(latestWorldPlayersRef.current);
+            setScoreboardOpen(open);
+          }
+        },
+        onPracticeHit: (hit) => triggerHitUi(hit),
+        onLoadProgress: (percent, label) => {
+          setLoading({ active: percent < 100, percent, label });
+        },
       },
-      onScoreboardToggle: (open) => {
-        if (screenRef.current === 'playing') {
-          setScoreboardOpen(open);
-        }
-      },
-      onPracticeHit: (hit) => triggerHitUi(hit),
-      onLoadProgress: (percent, label) => {
-        setLoading({ active: percent < 100, percent, label });
-      },
-    });
+      isMobileDevice,
+    );
     engineRef.current = engine;
 
     const mp = new MultiplayerClient({
@@ -264,11 +280,29 @@ export default function App() {
         engine.setMode('menu');
       },
       onWorldSnapshot: (world) => {
-        setTimeRemaining(world.timeRemainingSeconds);
-        setCountdownSec(world.countdownSeconds);
-        setWorldPlayers(world.players);
-        setModeState(world.modeState ?? null);
         engine.applyWorldSnapshot(world);
+        latestWorldPlayersRef.current = world.players;
+
+        const sec = Math.max(0, Math.floor(world.timeRemainingSeconds));
+        if (sec !== lastTimeSecRef.current) {
+          lastTimeSecRef.current = sec;
+          setTimeRemaining(sec);
+        }
+        if (world.countdownSeconds !== lastCountdownRef.current) {
+          lastCountdownRef.current = world.countdownSeconds;
+          setCountdownSec(world.countdownSeconds);
+        }
+        if (scoreboardOpenRef.current) {
+          setWorldPlayers(world.players);
+        }
+        const ms = world.modeState ?? null;
+        const modeSig = ms
+          ? `${ms.gameMode}|${ms.roundNumber}|${ms.roundWinsTarget}|${Math.ceil(ms.roundIntermissionMs / 100)}|${ms.lastRoundWinnerName ?? ''}|${ms.aliveCount}|${ms.safeZone ? `${Math.round(ms.safeZone.radius)}:${ms.safeZone.shrinking ? 1 : 0}` : ''}|${ms.vantageZone ? `${ms.vantageZone.label}:${ms.vantageZone.holderId ?? ''}:${ms.vantageZone.contested ? 1 : 0}:${ms.vantageZone.rotatesInSeconds}` : ''}`
+          : '';
+        if (modeSig !== lastModeSigRef.current) {
+          lastModeSigRef.current = modeSig;
+          setModeState(ms);
+        }
       },
       onShot: (shot) => {
         engine.handleShotBroadcast(shot);
@@ -324,14 +358,11 @@ export default function App() {
     return () => window.clearInterval(id);
   }, []);
 
-  // Track mobile orientation changes so rotate prompt hides immediately in landscape
+  // Track mobile orientation & suspend 3D rendering while mobile device is upright in portrait
   useEffect(() => {
     const syncOrientation = () => {
       const portraitNow = window.innerHeight > window.innerWidth;
       setIsPortrait(portraitNow);
-      if (!portraitNow) {
-        setPortraitDismissed(false);
-      }
     };
     window.addEventListener('resize', syncOrientation);
     window.addEventListener('orientationchange', syncOrientation);
@@ -340,6 +371,14 @@ export default function App() {
       window.removeEventListener('orientationchange', syncOrientation);
     };
   }, []);
+
+  useEffect(() => {
+    const blockedByPortrait = isMobileDevice && isPortrait;
+    engineRef.current?.setRenderSuspended(blockedByPortrait);
+    if (!blockedByPortrait) {
+      window.dispatchEvent(new Event('resize'));
+    }
+  }, [isMobileDevice, isPortrait]);
 
   const handleSettingsChange = (next: UserSettings) => {
     setSettings(next);
@@ -404,7 +443,6 @@ export default function App() {
 
     if (res.room.phase === 'playing' || res.room.phase === 'countdown') {
       if (isMobileDevice) {
-        setPortraitDismissed(false);
         void requestMobileLandscape();
       }
       const me = res.room.players.find((p) => p.id === myId);
@@ -424,7 +462,6 @@ export default function App() {
   const handleStartPractice = () => {
     soundRef.current?.playUiClick();
     if (isMobileDevice) {
-      setPortraitDismissed(false);
       void requestMobileLandscape();
     }
     setError(null);
@@ -479,7 +516,6 @@ export default function App() {
   const handleStartMatch = async () => {
     soundRef.current?.playUiClick();
     if (isMobileDevice) {
-      setPortraitDismissed(false);
       void requestMobileLandscape();
     }
     setError(null);
@@ -499,6 +535,28 @@ export default function App() {
     engineRef.current?.setPaused(false);
     engineRef.current?.requestPointerLock();
   };
+
+  // Stable callbacks so React.memo HUD & MobileControls never re-render needlessly
+  const handleRequestPointerLock = useCallback(() => engineRef.current?.requestPointerLock(), []);
+  const handleMobileMove = useCallback((x: number, y: number, sprint: boolean) => engineRef.current?.setMobileMove(x, y, sprint), []);
+  const handleMobileLookDelta = useCallback((dx: number, dy: number) => engineRef.current?.applyLookDelta(dx, dy), []);
+  const handleMobileShoot = useCallback(() => engineRef.current?.triggerShoot(), []);
+  const handleMobileAimToggle = useCallback(() => engineRef.current?.triggerAimToggle(), []);
+  const handleMobileZoomCycle = useCallback(() => engineRef.current?.cycleZoomLevel(), []);
+  const handleMobileReload = useCallback(() => engineRef.current?.triggerReload(), []);
+  const handleMobileJump = useCallback(() => engineRef.current?.triggerMobileJump(), []);
+  const handleMobileCrouchToggle = useCallback(() => engineRef.current?.triggerCrouchToggle(), []);
+  const handleMobileLeanToggle = useCallback((dir: -1 | 1) => engineRef.current?.toggleMobileLean(dir), []);
+  const handleMobilePause = useCallback(() => {
+    setPaused(true);
+    engineRef.current?.setPaused(true);
+  }, []);
+  const handleMobileScoreboardToggle = useCallback(() => {
+    setScoreboardOpen((s) => {
+      if (!s) setWorldPlayers(latestWorldPlayersRef.current);
+      return !s;
+    });
+  }, []);
 
   const isHost = room ? room.hostId === localPlayerId : false;
 
@@ -589,7 +647,7 @@ export default function App() {
             lastKillerHeadshot={lastKiller?.headshot ?? false}
             scoreboardOpen={scoreboardOpen}
             isMobileMode={settings.showMobileControls}
-            onRequestPointerLock={() => engineRef.current?.requestPointerLock()}
+            onRequestPointerLock={handleRequestPointerLock}
           />
 
           {settings.showMobileControls && !paused && !hudEditorOpen && (
@@ -599,20 +657,17 @@ export default function App() {
               zoomLevel={hud.zoomLevel}
               crouching={hud.crouching}
               lean={hud.lean}
-              onMove={(x, y, sprint) => engineRef.current?.setMobileMove(x, y, sprint)}
-              onLookDelta={(dx, dy) => engineRef.current?.applyLookDelta(dx, dy)}
-              onShoot={() => engineRef.current?.triggerShoot()}
-              onAimToggle={() => engineRef.current?.triggerAimToggle()}
-              onZoomCycle={() => engineRef.current?.cycleZoomLevel()}
-              onReload={() => engineRef.current?.triggerReload()}
-              onJump={() => engineRef.current?.triggerMobileJump()}
-              onCrouchToggle={() => engineRef.current?.triggerCrouchToggle()}
-              onLeanToggle={(dir) => engineRef.current?.toggleMobileLean(dir)}
-              onPause={() => {
-                setPaused(true);
-                engineRef.current?.setPaused(true);
-              }}
-              onScoreboardToggle={() => setScoreboardOpen((s) => !s)}
+              onMove={handleMobileMove}
+              onLookDelta={handleMobileLookDelta}
+              onShoot={handleMobileShoot}
+              onAimToggle={handleMobileAimToggle}
+              onZoomCycle={handleMobileZoomCycle}
+              onReload={handleMobileReload}
+              onJump={handleMobileJump}
+              onCrouchToggle={handleMobileCrouchToggle}
+              onLeanToggle={handleMobileLeanToggle}
+              onPause={handleMobilePause}
+              onScoreboardToggle={handleMobileScoreboardToggle}
             />
           )}
 
@@ -663,43 +718,34 @@ export default function App() {
 
       {howToPlayOpen && <HowToPlayModal onClose={() => setHowToPlayOpen(false)} />}
 
-      {/* Mobile Portrait Rotate-to-Landscape Overlay */}
-      {isMobileDevice &&
-        isPortrait &&
-        !portraitDismissed &&
-        (screen === 'playing' || screen === 'practice' || hudEditorOpen) && (
-          <div className="fixed inset-0 z-[60] flex items-center justify-center p-6 bg-[#070A10]/96 text-center">
-            <div className="w-full max-w-xs rounded-xl bg-[#0D121B] border border-white/12 p-6 shadow-2xl space-y-4">
-              <div className="mx-auto w-14 h-14 rounded-xl bg-[#E5A024]/15 border border-[#E5A024]/40 flex items-center justify-center">
-                <Smartphone className="w-7 h-7 text-[#E5A024] -rotate-90 transition-transform" />
-              </div>
-              <div>
-                <h2 className="font-display text-lg font-bold tracking-wide text-white">
-                  Rotate to Landscape
-                </h2>
-                <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
-                  Turn your phone sideways for full widescreen sniper optics and comfortable two-thumb controls.
-                </p>
-              </div>
-              <div className="space-y-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => void requestMobileLandscape()}
-                  className="w-full h-10 rounded-lg bg-[#E5A024] hover:bg-[#F2AF32] text-slate-950 font-display font-bold text-xs tracking-wider cursor-pointer"
-                >
-                  Enter Landscape Fullscreen
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPortraitDismissed(true)}
-                  className="w-full h-9 rounded-lg bg-transparent hover:bg-white/5 text-slate-400 hover:text-slate-200 text-xs cursor-pointer"
-                >
-                  Continue in Portrait
-                </button>
-              </div>
+      {/* Mandatory Mobile Rotate-to-Landscape Gate */}
+      {isMobileDevice && isPortrait && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-6 bg-[#070A10] text-center select-none">
+          <div className="w-full max-w-xs rounded-xl bg-[#0D121B] border border-white/12 p-6 shadow-2xl space-y-5">
+            <div className="mx-auto w-16 h-16 rounded-2xl bg-[#E5A024]/15 border border-[#E5A024]/45 flex items-center justify-center">
+              <Smartphone className="w-8 h-8 text-[#E5A024] animate-rotate-phone" />
             </div>
+            <div className="space-y-1.5">
+              <div className="font-mono-tabular text-[11px] tracking-[0.2em] uppercase text-[#E5A024]">
+                Landscape Required
+              </div>
+              <h2 className="font-display text-xl font-bold tracking-wide text-white">
+                Rotate Your Device
+              </h2>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Turn your phone sideways to play SIGHTLINE with full widescreen sniper optics and smooth two-thumb controls.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void requestMobileLandscape()}
+              className="w-full h-11 rounded-lg bg-[#E5A024] hover:bg-[#F2AF32] active:scale-[0.98] text-slate-950 font-display font-bold text-xs tracking-wider cursor-pointer transition-transform"
+            >
+              Rotate &amp; Lock Landscape
+            </button>
           </div>
-        )}
+        </div>
+      )}
     </div>
   );
 }

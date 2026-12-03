@@ -84,15 +84,19 @@ interface RemoteVisual {
   state: PlayerNetState;
 }
 
-interface ActiveTracer {
+interface PooledTracer {
   line: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  active: boolean;
   age: number;
   maxAge: number;
 }
 
-interface ActiveParticle {
+interface PooledParticle {
   mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
   vel: THREE.Vector3;
+  active: boolean;
   age: number;
   maxAge: number;
 }
@@ -101,10 +105,10 @@ interface ActiveParticle {
 const _vA = new THREE.Vector3();
 const _vB = new THREE.Vector3();
 const _vC = new THREE.Vector3();
+const _shotStart = new THREE.Vector3();
+const _shotEnd = new THREE.Vector3();
 const _camTarget = new THREE.Vector3();
 const _camDesired = new THREE.Vector3();
-const _upAxis = new THREE.Vector3(0, 1, 0);
-const _quat = new THREE.Quaternion();
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -125,6 +129,7 @@ export class SniperGameEngine {
   private sound: SoundEngine;
   private callbacks: EngineCallbacks;
   private isSoftwareGl: boolean;
+  private isMobile: boolean;
 
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
@@ -142,11 +147,20 @@ export class SniperGameEngine {
 
   private mode: EngineMode = 'menu';
   private paused = false;
+  private renderSuspended = false;
+  private tabHidden = false;
   private disposed = false;
   private frameId = 0;
   private lastTimeMs = 0;
   private elapsedSec = 0;
   private hitstopTimer = 0;
+
+  // Adaptive resolution scaling to guarantee locked smooth framerate
+  private adaptiveDprScale = 1.0;
+  private perfFrameCount = 0;
+  private perfAccumMs = 0;
+  private perfStableHighCount = 0;
+  private lastHud: HudTelemetry | null = null;
 
   // Settings
   private settings: UserSettings;
@@ -215,9 +229,9 @@ export class SniperGameEngine {
   // Practice range steel targets
   private practiceTargets: PracticeTargetRig[] = [];
 
-  // VFX pools
-  private tracers: ActiveTracer[] = [];
-  private particles: ActiveParticle[] = [];
+  // Zero-GC pre-allocated VFX pools
+  private tracerPool: PooledTracer[] = [];
+  private particlePool: PooledParticle[] = [];
   private tracerGeo: THREE.CylinderGeometry;
   private particleGeo: THREE.BoxGeometry;
 
@@ -235,24 +249,26 @@ export class SniperGameEngine {
     sound: SoundEngine,
     initialSettings: UserSettings,
     callbacks: EngineCallbacks,
+    isMobile = false,
   ) {
     this.container = container;
     this.sound = sound;
     this.settings = { ...initialSettings };
     this.callbacks = callbacks;
     this.isSoftwareGl = detectSoftwareWebGL();
+    this.isMobile = isMobile;
     this.currentMap = getMapById('outpost_ridge');
 
-    // 1. Renderer setup (exact Three.js skill spec)
+    // 1. Renderer setup (exact Three.js skill spec, optimized for mobile tile GPUs)
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl && this.settings.graphicsQuality !== 'low',
       powerPreference: 'high-performance',
+      stencil: false,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
-    this.applyGraphicsQuality(this.settings.graphicsQuality);
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = this.isMobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
@@ -304,11 +320,38 @@ export class SniperGameEngine {
     this.muzzleLight = new THREE.PointLight(0xffb84d, 0, 12, 2);
     this.scene.add(this.muzzleLight);
 
-    // 5. Materials & Shared VFX Geometry
+    // 5. Materials & Pre-Allocated Zero-GC VFX Pools
     this.materials = createMaterialLibrary(this.renderer, this.isSoftwareGl);
     this.tracerGeo = new THREE.CylinderGeometry(0.018, 0.018, 1, 5);
     this.tracerGeo.rotateX(Math.PI / 2);
     this.particleGeo = new THREE.BoxGeometry(0.09, 0.09, 0.09);
+
+    for (let i = 0; i < 20; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xfde68a,
+        transparent: true,
+        opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const line = new THREE.Mesh(this.tracerGeo, mat);
+      line.visible = false;
+      line.frustumCulled = false;
+      this.scene.add(line);
+      this.tracerPool.push({ line, mat, active: false, age: 0, maxAge: 0.18 });
+    }
+
+    for (let i = 0; i < 56; i++) {
+      const mat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0, transparent: true, opacity: 1 });
+      const mesh = new THREE.Mesh(this.particleGeo, mat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.scene.add(mesh);
+      this.particlePool.push({ mesh, mat, vel: new THREE.Vector3(), active: false, age: 0, maxAge: 0.4 });
+    }
+
+    // Apply graphics quality now that sunLight is initialized
+    this.applyGraphicsQuality(this.settings.graphicsQuality);
 
     // 5b. Mode Objective 3D Visuals (hidden until Elimination / King of the Vantage active)
     this.safeZoneGroup = new THREE.Group();
@@ -406,7 +449,7 @@ export class SniperGameEngine {
     this.hemiLight.intensity = this.currentMap.hemiIntensity;
 
     this.callbacks.onLoadProgress?.(65, `Constructing ${this.currentMap.name} arena...`);
-    this.mapSceneHandle = buildMapScene(this.currentMap, this.materials, this.isSoftwareGl);
+    this.mapSceneHandle = buildMapScene(this.currentMap, this.materials, this.isSoftwareGl, this.isMobile);
     this.scene.add(this.mapSceneHandle.group);
     this.callbacks.onLoadProgress?.(100, 'Arena ready');
   }
@@ -496,10 +539,24 @@ export class SniperGameEngine {
     }
   }
 
+  public setRenderSuspended(suspended: boolean): void {
+    if (this.renderSuspended === suspended) return;
+    this.renderSuspended = suspended;
+    if (suspended) {
+      cancelAnimationFrame(this.frameId);
+      clearTimeout(this.frameId);
+      this.frameId = 0;
+    } else if (!this.disposed && !this.tabHidden && this.frameId === 0) {
+      this.lastTimeMs = performance.now();
+      this.scheduleNextFrame();
+    }
+  }
+
   public updateSettings(next: UserSettings): void {
     const qualityChanged = next.graphicsQuality !== this.settings.graphicsQuality;
     this.settings = { ...next };
     if (qualityChanged) {
+      this.adaptiveDprScale = 1.0;
       this.applyGraphicsQuality(next.graphicsQuality);
     }
     this.sound.setSettings(next.masterVolume, next.muted);
@@ -756,29 +813,29 @@ export class SniperGameEngine {
    * Render authoritative shot tracer, muzzle flash, impact sparks, and spatial sound.
    */
   public handleShotBroadcast(shot: ShotBroadcast): void {
-    const start = new THREE.Vector3(shot.origin.x, shot.origin.y, shot.origin.z);
-    const end = new THREE.Vector3(shot.endPoint.x, shot.endPoint.y, shot.endPoint.z);
+    _shotStart.set(shot.origin.x, shot.origin.y, shot.origin.z);
+    _shotEnd.set(shot.endPoint.x, shot.endPoint.y, shot.endPoint.z);
 
     // Offset visual tracer start to rifle muzzle for third-person visual polish
     if (shot.shooterId === this.localId && this.localRig && !this.aiming) {
-      this.localRig.muzzleAnchor.getWorldPosition(start);
+      this.localRig.muzzleAnchor.getWorldPosition(_shotStart);
     } else if (shot.shooterId !== this.localId) {
       const rv = this.remoteVisuals.get(shot.shooterId);
       if (rv) {
-        rv.rig.muzzleAnchor.getWorldPosition(start);
+        rv.rig.muzzleAnchor.getWorldPosition(_shotStart);
       }
       // Spatial audio for remote sniper shots
-      const dist = start.distanceTo(this.camera.position);
+      const dist = _shotStart.distanceTo(this.camera.position);
       const atten = Math.max(0.14, 1 - dist / 150);
       this.sound.playSniperShot(atten * 0.8);
     }
 
-    this.spawnTracer(start, end, shot.hitType === 'head' ? 0xf87171 : 0xfde68a);
-    this.triggerMuzzleFlash(start);
+    this.spawnTracer(_shotStart, _shotEnd, shot.hitType === 'head' ? 0xf87171 : 0xfde68a);
+    this.triggerMuzzleFlash(_shotStart);
 
     if (shot.hitType !== 'none') {
       const color = shot.hitType === 'head' ? 0xef4444 : shot.hitType === 'body' ? 0xf97316 : 0xe2e8f0;
-      this.spawnImpactParticles(end, color, shot.hitType === 'head' ? 14 : 8);
+      this.spawnImpactParticles(_shotEnd, color, shot.hitType === 'head' ? 12 : 7);
     }
   }
 
@@ -808,13 +865,13 @@ export class SniperGameEngine {
       this.scene.remove(this.mapSceneHandle.group);
       this.mapSceneHandle.dispose();
     }
-    for (const t of this.tracers) {
+    for (const t of this.tracerPool) {
       this.scene.remove(t.line);
-      (t.line.material as THREE.Material).dispose();
+      t.mat.dispose();
     }
-    for (const p of this.particles) {
+    for (const p of this.particlePool) {
       this.scene.remove(p.mesh);
-      (p.mesh.material as THREE.Material).dispose();
+      p.mat.dispose();
     }
     this.tracerGeo.dispose();
     this.particleGeo.dispose();
@@ -835,24 +892,35 @@ export class SniperGameEngine {
 
   // --- Internal Helpers ---
 
+  private getTargetBaseDpr(quality: GraphicsQuality): number {
+    if (this.isSoftwareGl || quality === 'low') return 1;
+    const dpr = window.devicePixelRatio || 1;
+    if (quality === 'medium') {
+      return Math.min(dpr, this.isMobile ? 1.25 : 1.5);
+    }
+    return Math.min(dpr, this.isMobile ? 1.65 : 2);
+  }
+
   private applyGraphicsQuality(quality: GraphicsQuality): void {
-    if (this.isSoftwareGl) {
-      this.renderer.setPixelRatio(1);
+    const effectiveDpr = Math.max(0.75, this.getTargetBaseDpr(quality) * this.adaptiveDprScale);
+    this.renderer.setPixelRatio(effectiveDpr);
+
+    if (this.isSoftwareGl || quality === 'low') {
       this.renderer.shadowMap.enabled = false;
-      return;
-    }
-    if (quality === 'low') {
-      this.renderer.setPixelRatio(1);
-      this.renderer.shadowMap.enabled = false;
-    } else if (quality === 'medium') {
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
-      this.renderer.shadowMap.enabled = true;
-      if (this.sunLight) this.sunLight.shadow.mapSize.set(1024, 1024);
+      if (this.sunLight) this.sunLight.castShadow = false;
     } else {
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
       this.renderer.shadowMap.enabled = true;
-      if (this.sunLight) this.sunLight.shadow.mapSize.set(2048, 2048);
+      if (this.sunLight) {
+        this.sunLight.castShadow = true;
+        const size = quality === 'medium' || this.isMobile ? 1024 : 2048;
+        if (this.sunLight.shadow.mapSize.x !== size) {
+          this.sunLight.shadow.mapSize.set(size, size);
+          this.sunLight.shadow.map?.dispose();
+          this.sunLight.shadow.map = null;
+        }
+      }
     }
+    this.renderer.shadowMap.needsUpdate = true;
   }
 
   private ensureLocalRig(): void {
@@ -1049,19 +1117,20 @@ export class SniperGameEngine {
   private spawnTracer(start: THREE.Vector3, end: THREE.Vector3, colorHex: number): void {
     const dist = start.distanceTo(end);
     if (dist < 0.2) return;
-    const mat = new THREE.MeshBasicMaterial({
-      color: colorHex,
-      transparent: true,
-      opacity: 0.9,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const mesh = new THREE.Mesh(this.tracerGeo, mat);
-    mesh.position.copy(start).lerp(end, 0.5);
-    mesh.scale.set(1, 1, dist);
-    mesh.lookAt(end);
-    this.scene.add(mesh);
-    this.tracers.push({ line: mesh, age: 0, maxAge: 0.18 });
+    let slot = this.tracerPool.find((t) => !t.active);
+    if (!slot) {
+      // Recycle oldest tracer in pool
+      slot = this.tracerPool.reduce((a, b) => (a.age > b.age ? a : b));
+    }
+    slot.active = true;
+    slot.age = 0;
+    slot.maxAge = 0.18;
+    slot.mat.color.setHex(colorHex);
+    slot.mat.opacity = 0.9;
+    slot.line.position.copy(start).lerp(end, 0.5);
+    slot.line.scale.set(1, 1, dist);
+    slot.line.lookAt(end);
+    slot.line.visible = true;
   }
 
   private triggerMuzzleFlash(pos: THREE.Vector3): void {
@@ -1071,18 +1140,25 @@ export class SniperGameEngine {
   }
 
   private spawnImpactParticles(pos: THREE.Vector3, colorHex: number, count: number): void {
-    const actualCount = this.settings.graphicsQuality === 'low' ? Math.ceil(count / 2) : count;
-    for (let i = 0; i < actualCount; i++) {
-      const mat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 1 });
-      const mesh = new THREE.Mesh(this.particleGeo, mat);
-      mesh.position.copy(pos);
-      const vel = new THREE.Vector3(
+    const actualCount = this.settings.graphicsQuality === 'low' || this.isMobile ? Math.ceil(count / 2) : count;
+    let spawned = 0;
+    for (let i = 0; i < this.particlePool.length && spawned < actualCount; i++) {
+      const p = this.particlePool[i];
+      if (p.active) continue;
+      p.active = true;
+      p.age = 0;
+      p.maxAge = 0.32 + Math.random() * 0.22;
+      p.mat.color.setHex(colorHex);
+      p.mat.opacity = 1;
+      p.mesh.position.copy(pos);
+      p.mesh.scale.setScalar(1);
+      p.vel.set(
         (Math.random() - 0.5) * 7.5,
         1.5 + Math.random() * 5.2,
         (Math.random() - 0.5) * 7.5,
       );
-      this.scene.add(mesh);
-      this.particles.push({ mesh, vel, age: 0, maxAge: 0.35 + Math.random() * 0.25 });
+      p.mesh.visible = true;
+      spawned++;
     }
   }
 
@@ -1110,7 +1186,10 @@ export class SniperGameEngine {
   // --- Main Render & Simulation Loop ---
 
   private scheduleNextFrame(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.renderSuspended || this.tabHidden) {
+      this.frameId = 0;
+      return;
+    }
     if (this.isSoftwareGl) {
       this.afterDraw(() => this.tick());
     } else {
@@ -1127,8 +1206,9 @@ export class SniperGameEngine {
       return;
     }
     const poll = () => {
-      if (this.disposed) {
+      if (this.disposed || this.renderSuspended || this.tabHidden) {
         gl.deleteSync(sync);
+        this.frameId = 0;
         return;
       }
       const state = gl.getSyncParameter(sync, gl.SYNC_STATUS);
@@ -1143,13 +1223,43 @@ export class SniperGameEngine {
   }
 
   private tick(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.renderSuspended || this.tabHidden) {
+      this.frameId = 0;
+      return;
+    }
 
     const nowMs = performance.now();
-    const rawDt = (nowMs - this.lastTimeMs) / 1000;
+    const rawDeltaMs = nowMs - this.lastTimeMs;
     this.lastTimeMs = nowMs;
-    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+    const dt = Math.min(Math.max(rawDeltaMs / 1000, 0.001), 0.05);
     this.elapsedSec += dt;
+
+    // Adaptive resolution monitor: quietly scales DPR down if frame time spikes below ~46fps
+    if (!this.isSoftwareGl && rawDeltaMs > 0 && rawDeltaMs < 200) {
+      this.perfFrameCount += 1;
+      this.perfAccumMs += rawDeltaMs;
+      if (this.perfAccumMs >= 1200) {
+        const avgFps = (this.perfFrameCount * 1000) / this.perfAccumMs;
+        if (avgFps < 46 && this.adaptiveDprScale > 0.72) {
+          this.adaptiveDprScale = Math.max(0.72, Number((this.adaptiveDprScale - 0.12).toFixed(2)));
+          this.perfStableHighCount = 0;
+          const base = this.getTargetBaseDpr(this.settings.graphicsQuality);
+          this.renderer.setPixelRatio(Math.max(0.75, base * this.adaptiveDprScale));
+        } else if (avgFps >= 57 && this.adaptiveDprScale < 1.0) {
+          this.perfStableHighCount += 1;
+          if (this.perfStableHighCount >= 3) {
+            this.adaptiveDprScale = Math.min(1.0, Number((this.adaptiveDprScale + 0.08).toFixed(2)));
+            this.perfStableHighCount = 0;
+            const base = this.getTargetBaseDpr(this.settings.graphicsQuality);
+            this.renderer.setPixelRatio(Math.max(0.75, base * this.adaptiveDprScale));
+          }
+        } else {
+          this.perfStableHighCount = 0;
+        }
+        this.perfFrameCount = 0;
+        this.perfAccumMs = 0;
+      }
+    }
 
     if (this.hitstopTimer > 0) {
       this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
@@ -1162,38 +1272,37 @@ export class SniperGameEngine {
   }
 
   private stepSimulation(dt: number, nowMs: number): void {
-    // 1. Update VFX (tracers, muzzle flash, impact sparks)
+    // 1. Update Pooled VFX (tracers, muzzle flash, impact sparks — zero GC!)
     if (this.muzzleFlashTimer > 0) {
       this.muzzleFlashTimer -= dt;
       if (this.muzzleFlashTimer <= 0) this.muzzleLight.intensity = 0;
     }
 
-    for (let i = this.tracers.length - 1; i >= 0; i--) {
-      const t = this.tracers[i];
+    for (let i = 0; i < this.tracerPool.length; i++) {
+      const t = this.tracerPool[i];
+      if (!t.active) continue;
       t.age += dt;
-      const mat = t.line.material as THREE.MeshBasicMaterial;
       if (t.age >= t.maxAge) {
-        this.scene.remove(t.line);
-        mat.dispose();
-        this.tracers.splice(i, 1);
+        t.active = false;
+        t.line.visible = false;
       } else {
-        mat.opacity = 1 - t.age / t.maxAge;
+        t.mat.opacity = 1 - t.age / t.maxAge;
       }
     }
 
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const p = this.particles[i];
+    for (let i = 0; i < this.particlePool.length; i++) {
+      const p = this.particlePool[i];
+      if (!p.active) continue;
       p.age += dt;
-      const mat = p.mesh.material as THREE.MeshBasicMaterial;
       if (p.age >= p.maxAge) {
-        this.scene.remove(p.mesh);
-        mat.dispose();
-        this.particles.splice(i, 1);
+        p.active = false;
+        p.mesh.visible = false;
       } else {
         p.vel.y -= 16 * dt;
         p.mesh.position.addScaledVector(p.vel, dt);
-        p.mesh.scale.setScalar(1 - p.age / p.maxAge);
-        mat.opacity = 1 - p.age / p.maxAge;
+        const remain = 1 - p.age / p.maxAge;
+        p.mesh.scale.setScalar(remain);
+        p.mat.opacity = remain;
       }
     }
 
@@ -1467,9 +1576,9 @@ export class SniperGameEngine {
       }
     }
 
-    // 9. Throttled HUD Telemetry Push (~18Hz)
+    // 9. Throttled, Diff-Checked HUD Telemetry Push (~15Hz max, skips React render when unchanged!)
     this.hudEmitAccum += dt;
-    if (this.hudEmitAccum >= 0.055) {
+    if (this.hudEmitAccum >= 0.066) {
       this.hudEmitAccum = 0;
       this.emitHudNow();
     }
@@ -1627,14 +1736,16 @@ export class SniperGameEngine {
     // Look ahead from shoulder pivot along aim vector
     _vA.copy(_camTarget).addScaledVector(_vB, 42);
     this.camera.lookAt(_vA);
-    _quat.setFromAxisAngle(_upAxis, 0);
   }
 
   private emitHudNow(): void {
     const horizSpeed = Math.hypot(this.localBody.vx, this.localBody.vz);
-    const spread = Math.min(1, horizSpeed / SNIPER_CONFIG.sprintSpeed + (this.localBody.grounded ? 0 : 0.65));
+    const rawSpread = Math.min(1, horizSpeed / SNIPER_CONFIG.sprintSpeed + (this.localBody.grounded ? 0 : 0.65));
+    const spread = Math.round(rawSpread * (this.crouching ? 0.65 : 1) * 20) / 20;
     const boltElapsed = performance.now() - this.localLastShotAt;
-    const boltReady = Math.max(0, Math.min(1, boltElapsed / SNIPER_CONFIG.fireCooldownMs));
+    const boltReady = Math.round(Math.max(0, Math.min(1, boltElapsed / SNIPER_CONFIG.fireCooldownMs)) * 20) / 20;
+    const reloadProgress = Math.round(this.localReloadProgress * 40) / 40;
+    const respawnRemainingMs = Math.ceil(Math.max(0, this.localRespawnMs) / 100) * 100;
 
     const sz = this.latestModeState?.safeZone;
     const outsideSafeZone = Boolean(
@@ -1657,20 +1768,20 @@ export class SniperGameEngine {
         this.localBody.y >= vz.y - 1.1,
     );
 
-    this.callbacks.onHudUpdate({
+    const next: HudTelemetry = {
       hp: this.localHp,
       alive: this.localAlive,
-      respawnRemainingMs: this.localRespawnMs,
+      respawnRemainingMs,
       spawnProtected: this.localSpawnProtected,
       ammo: this.localAmmo,
       maxAmmo: this.localMaxAmmo,
       reloading: this.localReloading,
-      reloadProgress: this.localReloadProgress,
+      reloadProgress,
       aiming: this.aiming,
       zoomLevel: this.zoomLevel,
       crouching: this.crouching,
       lean: this.targetLean,
-      crosshairSpread: spread * (this.crouching ? 0.65 : 1),
+      crosshairSpread: spread,
       rangeMeters: this.rangeMeters,
       kills: this.localKills,
       deaths: this.localDeaths,
@@ -1684,7 +1795,43 @@ export class SniperGameEngine {
       boltCooldownProgress: boltReady,
       practiceHits: this.practiceHits,
       practiceHeadshots: this.practiceHeadshots,
-    });
+    };
+
+    const prev = this.lastHud;
+    if (
+      prev &&
+      prev.hp === next.hp &&
+      prev.alive === next.alive &&
+      prev.respawnRemainingMs === next.respawnRemainingMs &&
+      prev.spawnProtected === next.spawnProtected &&
+      prev.ammo === next.ammo &&
+      prev.maxAmmo === next.maxAmmo &&
+      prev.reloading === next.reloading &&
+      prev.reloadProgress === next.reloadProgress &&
+      prev.aiming === next.aiming &&
+      prev.zoomLevel === next.zoomLevel &&
+      prev.crouching === next.crouching &&
+      prev.lean === next.lean &&
+      prev.crosshairSpread === next.crosshairSpread &&
+      prev.rangeMeters === next.rangeMeters &&
+      prev.kills === next.kills &&
+      prev.deaths === next.deaths &&
+      prev.headshots === next.headshots &&
+      prev.score === next.score &&
+      prev.roundWins === next.roundWins &&
+      prev.outsideSafeZone === next.outsideSafeZone &&
+      prev.inVantageZone === next.inVantageZone &&
+      prev.vantageDistanceMeters === next.vantageDistanceMeters &&
+      prev.pointerLocked === next.pointerLocked &&
+      prev.boltCooldownProgress === next.boltCooldownProgress &&
+      prev.practiceHits === next.practiceHits &&
+      prev.practiceHeadshots === next.practiceHeadshots
+    ) {
+      return;
+    }
+
+    this.lastHud = next;
+    this.callbacks.onHudUpdate(next);
   }
 
   // --- DOM Input Listeners ---
@@ -1803,11 +1950,24 @@ export class SniperGameEngine {
     }
   };
 
+  private onVisibilityChange = (): void => {
+    this.tabHidden = document.hidden;
+    if (this.tabHidden) {
+      cancelAnimationFrame(this.frameId);
+      clearTimeout(this.frameId);
+      this.frameId = 0;
+    } else if (!this.disposed && !this.renderSuspended && this.frameId === 0) {
+      this.lastTimeMs = performance.now();
+      this.scheduleNextFrame();
+    }
+  };
+
   private bindEvents(): void {
     window.addEventListener('resize', this.onResize);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
     document.addEventListener('mousemove', this.onMouseMove);
     this.renderer.domElement.addEventListener('mousedown', this.onMouseDown);
@@ -1820,6 +1980,7 @@ export class SniperGameEngine {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
     document.removeEventListener('mousemove', this.onMouseMove);
     this.renderer.domElement.removeEventListener('mousedown', this.onMouseDown);

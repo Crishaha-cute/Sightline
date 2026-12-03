@@ -3,11 +3,11 @@ import type { BlockMaterial } from '../shared/maps.ts';
 
 export interface MaterialLibrary {
   blocks: Record<BlockMaterial, THREE.MeshStandardMaterial>;
-  windowGlass: THREE.MeshPhysicalMaterial;
+  windowGlass: THREE.MeshStandardMaterial;
   antennaMetal: THREE.MeshStandardMaterial;
   gunMetal: THREE.MeshStandardMaterial;
   gunPolymer: THREE.MeshStandardMaterial;
-  scopeLens: THREE.MeshPhysicalMaterial;
+  scopeLens: THREE.MeshStandardMaterial;
   alpineGround: THREE.MeshStandardMaterial;
   desertGround: THREE.MeshStandardMaterial;
   treeBark: THREE.MeshStandardMaterial;
@@ -284,12 +284,10 @@ export function createMaterialLibrary(renderer: THREE.WebGLRenderer, isSoftwareG
     solar: new THREE.MeshStandardMaterial({ map: solarTex, roughness: 0.18, metalness: 0.78 }),
   };
 
-  const windowGlass = new THREE.MeshPhysicalMaterial({
+  const windowGlass = new THREE.MeshStandardMaterial({
     color: 0x1b2d42,
-    roughness: 0.12,
-    metalness: 0.65,
-    clearcoat: 1.0,
-    reflectivity: 0.9,
+    roughness: 0.1,
+    metalness: 0.85,
   });
 
   const antennaMetal = new THREE.MeshStandardMaterial({
@@ -310,17 +308,13 @@ export function createMaterialLibrary(renderer: THREE.WebGLRenderer, isSoftwareG
     metalness: 0.14,
   });
 
-  const scopeLens = new THREE.MeshPhysicalMaterial({
+  // High-gloss reflective sapphire optic lens without triggering a second full-scene transmission render pass
+  const scopeLens = new THREE.MeshStandardMaterial({
     color: 0x38bdf8,
     emissive: 0x0b253a,
-    emissiveIntensity: 0.5,
-    roughness: 0.08,
-    metalness: 0.2,
-    transmission: isSoftwareGl ? 0 : 0.6,
-    transparent: true,
-    opacity: isSoftwareGl ? 0.7 : 1,
-    ior: 1.6,
-    clearcoat: 1.0,
+    emissiveIntensity: 0.55,
+    roughness: 0.06,
+    metalness: 0.9,
   });
 
   const alpineGround = new THREE.MeshStandardMaterial({

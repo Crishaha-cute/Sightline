@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { memo, useRef } from 'react';
 import { ArrowUp, Crosshair, ListOrdered, Pause, RotateCw, ZoomIn } from 'lucide-react';
 import type { MobileHudItemLayout, MobileHudLayout } from '../shared/mobileHudLayout.ts';
 import type { ZoomLevel } from '../shared/types.ts';
@@ -31,7 +31,7 @@ function posStyle(item: MobileHudItemLayout): React.CSSProperties {
   };
 }
 
-export const MobileControls: React.FC<MobileControlsProps> = ({
+export const MobileControls: React.FC<MobileControlsProps> = memo(({
   layout,
   aiming,
   zoomLevel,
@@ -50,15 +50,24 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   onScoreboardToggle,
 }) => {
   const joyRef = useRef<HTMLDivElement | null>(null);
+  const knobRef = useRef<HTMLDivElement | null>(null);
+  const joyRectRef = useRef<DOMRect | null>(null);
   const joyTouchId = useRef<number | null>(null);
   const lookTouchId = useRef<number | null>(null);
   const lastLookPos = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [knobOffset, setKnobOffset] = useState({ x: 0, y: 0 });
+  const crouchingRef = useRef(crouching);
+  crouchingRef.current = crouching;
+
+  const setKnobTransform = (x: number, y: number) => {
+    const knob = knobRef.current;
+    if (knob) {
+      knob.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    }
+  };
 
   const updateJoystick = (clientX: number, clientY: number) => {
-    const el = joyRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
+    const rect = joyRectRef.current ?? joyRef.current?.getBoundingClientRect();
+    if (!rect) return;
     const scale = Math.max(0.5, layout.joystick.scale || 1);
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
@@ -70,11 +79,11 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
       dx = (dx / dist) * maxR;
       dy = (dy / dist) * maxR;
     }
-    // Divide visual offset by element CSS scale so knob stays centered inside scaled ring
-    setKnobOffset({ x: dx / scale, y: dy / scale });
+    // Direct GPU-composited DOM transform — zero React re-renders during touch drag
+    setKnobTransform(dx / scale, dy / scale);
     const normX = dx / maxR;
     const normY = -dy / maxR; // up is forward (+1)
-    const sprint = !crouching && dist > maxR * 0.85 && normY > 0.45;
+    const sprint = !crouchingRef.current && dist > maxR * 0.85 && normY > 0.45;
     onMove(normX, normY, sprint);
   };
 
@@ -83,6 +92,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     if (joyTouchId.current !== null) return;
     const t = e.changedTouches[0];
     joyTouchId.current = t.identifier;
+    joyRectRef.current = joyRef.current?.getBoundingClientRect() ?? null;
     updateJoystick(t.clientX, t.clientY);
   };
 
@@ -102,7 +112,8 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     for (let i = 0; i < e.changedTouches.length; i++) {
       if (e.changedTouches[i].identifier === joyTouchId.current) {
         joyTouchId.current = null;
-        setKnobOffset({ x: 0, y: 0 });
+        joyRectRef.current = null;
+        setKnobTransform(0, 0);
         onMove(0, 0, false);
         break;
       }
@@ -200,9 +211,10 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
         className="fixed w-32 h-32 rounded-full bg-[#0B0F17]/65 border-2 border-white/18 flex items-center justify-center pointer-events-auto touch-none"
       >
         <div
-          className="w-12 h-12 rounded-full bg-[#E5A024]/85 border border-white/30 shadow-lg"
+          ref={knobRef}
+          className="w-12 h-12 rounded-full bg-[#E5A024]/85 border border-white/30 shadow-lg will-change-transform"
           style={{
-            transform: `translate3d(${knobOffset.x}px, ${knobOffset.y}px, 0)`,
+            transform: 'translate3d(0px, 0px, 0)',
           }}
         />
       </div>
@@ -351,4 +363,4 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
       </button>
     </div>
   );
-};
+});

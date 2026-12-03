@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { memo, useMemo } from 'react';
 import { Crosshair, Shield } from 'lucide-react';
 import type { HudTelemetry } from '../game/SniperGameEngine.ts';
 import {
@@ -38,7 +38,7 @@ function formatTimer(totalSec: number): string {
   return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
 }
 
-export const GameHud: React.FC<GameHudProps> = ({
+export const GameHud: React.FC<GameHudProps> = memo(({
   mode,
   roomCode,
   phase,
@@ -64,13 +64,16 @@ export const GameHud: React.FC<GameHudProps> = ({
   const modeInfo = GAME_MODES[activeMode];
   const usesCustomScore = activeMode === 'elimination' || activeMode === 'king_of_vantage';
 
-  const sortedPlayers = [...players].sort((a, b) => {
-    const scoreA = a.score ?? a.kills;
-    const scoreB = b.score ?? b.kills;
-    if (scoreB !== scoreA) return scoreB - scoreA;
-    if (b.kills !== a.kills) return b.kills - a.kills;
-    return a.deaths - b.deaths;
-  });
+  const sortedPlayers = useMemo(() => {
+    if (!scoreboardOpen || mode !== 'multiplayer') return [];
+    return [...players].sort((a, b) => {
+      const scoreA = a.score ?? a.kills;
+      const scoreB = b.score ?? b.kills;
+      if (scoreB !== scoreA) return scoreB - scoreA;
+      if (b.kills !== a.kills) return b.kills - a.kills;
+      return a.deaths - b.deaths;
+    });
+  }, [scoreboardOpen, mode, players]);
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none select-none overflow-hidden">
@@ -616,4 +619,4 @@ export const GameHud: React.FC<GameHudProps> = ({
       )}
     </div>
   );
-};
+});
