@@ -51,9 +51,22 @@ async function startServer(): Promise<void> {
     app.use(vite.middlewares);
   } else {
     // Production mode: serve compiled static bundle
+    // Never cache index.html so mobile browsers immediately pick up new deployments
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath, { maxAge: '1h' }));
+    app.use(
+      '/assets',
+      express.static(path.join(distPath, 'assets'), { maxAge: '1y', immutable: true }),
+    );
+    app.use(
+      express.static(distPath, {
+        index: false,
+        maxAge: '10m',
+      }),
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

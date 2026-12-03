@@ -71,19 +71,33 @@ function detectMobileDevice(): boolean {
   ) {
     return true;
   }
+  // Catch phones/tablets even when "Desktop site" spoofs a Linux/Mac UA:
+  // true mobile devices have coarse primary pointer + no hover + no fine pointer (mouse/trackpad)
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  const noHover = window.matchMedia?.('(hover: none)').matches ?? false;
+  const hasFinePointer = window.matchMedia?.('(any-pointer: fine)').matches ?? false;
+  const hasTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+  if (coarse && noHover && hasTouch && !hasFinePointer) {
+    return true;
+  }
   // Never falsely trigger on desktop OSes (including touchscreen Windows/Mac/Chromebook laptops)
   if (/Windows NT|Win64|Win32|WOW64|Macintosh|Mac OS X|X11|Linux x86_64|CrOS/i.test(ua)) {
     return false;
   }
-  const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
-  const noHover = window.matchMedia?.('(hover: none)').matches ?? false;
-  const hasTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
   return coarse && noHover && hasTouch;
 }
 
-function detectPortraitOrientation(): boolean {
-  if (typeof window === 'undefined') return false;
-  return window.innerHeight > window.innerWidth;
+function getViewportMetrics(): { width: number; height: number; isPortrait: boolean } {
+  if (typeof window === 'undefined') {
+    return { width: 1280, height: 720, isPortrait: false };
+  }
+  const width = Math.round(window.visualViewport?.width || window.innerWidth || document.documentElement.clientWidth || 1280);
+  const height = Math.round(window.visualViewport?.height || window.innerHeight || document.documentElement.clientHeight || 720);
+  const isPortrait =
+    height !== width
+      ? height > width
+      : (window.matchMedia?.('(orientation: portrait)').matches ?? false);
+  return { width, height, isPortrait };
 }
 
 async function requestMobileLandscape(): Promise<boolean> {
@@ -134,8 +148,22 @@ export default function App() {
   const mpRef = useRef<MultiplayerClient | null>(null);
   const soundRef = useRef<SoundEngine | null>(null);
 
-  const [isMobileDevice, setIsMobileDevice] = useState<boolean>(() => detectMobileDevice());
-  const [isPortrait, setIsPortrait] = useState<boolean>(() => detectPortraitOrientation());
+  const [viewport, setViewport] = useState<{
+    isMobile: boolean;
+    width: number;
+    height: number;
+    isPortrait: boolean;
+  }>(() => {
+    const metrics = getViewportMetrics();
+    return {
+      isMobile: detectMobileDevice(),
+      ...metrics,
+    };
+  });
+  const isMobileDevice = viewport.isMobile;
+  const isPortrait = viewport.isPortrait;
+  const showRotateOverlay =
+    (isMobileDevice && isPortrait) || (isPortrait && viewport.width <= 768);
   const [rotateHint, setRotateHint] = useState<string | null>(null);
 
   const [loading, setLoading] = useState<{ active: boolean; percent: number; label: string }>({
@@ -378,16 +406,25 @@ export default function App() {
     return () => window.clearInterval(id);
   }, []);
 
-  // Track mobile orientation & suspend 3D rendering while mobile device is upright in portrait
+  // Track mobile orientation & suspend 3D rendering while held in portrait
   useEffect(() => {
     let settleTimer1: number | null = null;
     let settleTimer2: number | null = null;
     const syncOrientation = () => {
       const mobileNow = detectMobileDevice();
-      const portraitNow = detectPortraitOrientation();
-      setIsMobileDevice(mobileNow);
-      setIsPortrait(portraitNow);
-      if (!portraitNow) {
+      const metrics = getViewportMetrics();
+      setViewport((prev) => {
+        if (
+          prev.isMobile === mobileNow &&
+          prev.width === metrics.width &&
+          prev.height === metrics.height &&
+          prev.isPortrait === metrics.isPortrait
+        ) {
+          return prev;
+        }
+        return { isMobile: mobileNow, ...metrics };
+      });
+      if (!metrics.isPortrait) {
         setRotateHint(null);
       }
     };
@@ -406,10 +443,15 @@ export default function App() {
       }, 300);
     };
 
+    // Sync once immediately after mount (handles iframe / WebView initial layout settle)
+    syncOrientation();
+
+    const portraitMql = window.matchMedia?.('(orientation: portrait)');
     window.addEventListener('resize', syncOrientation);
     window.addEventListener('orientationchange', handleOrientationEvent);
     window.screen?.orientation?.addEventListener?.('change', handleOrientationEvent);
     window.visualViewport?.addEventListener('resize', syncOrientation);
+    portraitMql?.addEventListener?.('change', handleOrientationEvent);
     return () => {
       if (settleTimer1) window.clearTimeout(settleTimer1);
       if (settleTimer2) window.clearTimeout(settleTimer2);
@@ -417,20 +459,20 @@ export default function App() {
       window.removeEventListener('orientationchange', handleOrientationEvent);
       window.screen?.orientation?.removeEventListener?.('change', handleOrientationEvent);
       window.visualViewport?.removeEventListener('resize', syncOrientation);
+      portraitMql?.removeEventListener?.('change', handleOrientationEvent);
     };
   }, []);
 
   useEffect(() => {
-    const blockedByPortrait = isMobileDevice && isPortrait;
-    engineRef.current?.setRenderSuspended(blockedByPortrait);
-    if (!blockedByPortrait) {
+    engineRef.current?.setRenderSuspended(showRotateOverlay);
+    if (!showRotateOverlay) {
       window.dispatchEvent(new Event('resize'));
     }
-  }, [isMobileDevice, isPortrait]);
+  }, [showRotateOverlay]);
 
   const handleRequestRotate = async () => {
     const locked = await requestMobileLandscape();
-    if (!locked && detectPortraitOrientation()) {
+    if (!locked && getViewportMetrics().isPortrait) {
       setRotateHint('Turn your phone sideways (make sure Portrait Lock is off).');
     }
   };
@@ -774,12 +816,12 @@ export default function App() {
       {howToPlayOpen && <HowToPlayModal onClose={() => setHowToPlayOpen(false)} />}
 
       {/* Mandatory Mobile Rotate-to-Landscape Overlay (Dungeon Zero style) */}
-      {isMobileDevice && isPortrait && (
+      {showRotateOverlay && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label="Rotate device to landscape"
-          className="fixed inset-0 z-[70] flex flex-col items-center justify-center bg-[#07090F]/96 px-8 text-center select-none touch-game-surface"
+          className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-[#07090F]/96 px-8 text-center select-none touch-game-surface"
         >
           <div className="mb-7 flex items-center justify-center">
             <svg
