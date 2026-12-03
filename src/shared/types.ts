@@ -42,9 +42,14 @@ export const SNIPER_CONFIG = {
   spawnProtectionMs: 1600,
   playerRadius: 0.42,
   playerHeight: 1.78,
+  crouchHeight: 1.24,
   eyeHeight: 1.56,
+  crouchEyeHeight: 1.06,
   headRadius: 0.25,
+  leanOffset: 0.48,
+  leanRollRad: 0.14,
   walkSpeed: 6.4,
+  crouchSpeed: 3.4,
   sprintSpeed: 9.8,
   aimSpeed: 3.6,
   jumpVelocity: 8.4,
@@ -96,6 +101,8 @@ export interface PlayerInputState {
   right: number; // -1..1
   jump: boolean;
   sprint: boolean;
+  crouching: boolean;
+  lean: -1 | 0 | 1;
   aiming: boolean;
   zoomLevel: ZoomLevel;
   yaw: number;
@@ -132,6 +139,8 @@ export interface PlayerNetState {
   lastProcessedSeq: number;
   grounded: boolean;
   sprinting: boolean;
+  crouching: boolean;
+  lean: number; // -1..1
 }
 
 export interface WorldSnapshot {

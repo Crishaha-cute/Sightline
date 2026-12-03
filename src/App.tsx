@@ -34,6 +34,8 @@ const INITIAL_HUD: HudTelemetry = {
   reloadProgress: 0,
   aiming: false,
   zoomLevel: 0,
+  crouching: false,
+  lean: 0,
   crosshairSpread: 0,
   rangeMeters: null,
   kills: 0,
@@ -486,6 +488,8 @@ export default function App() {
             <MobileControls
               aiming={hud.aiming}
               zoomLevel={hud.zoomLevel}
+              crouching={hud.crouching}
+              lean={hud.lean}
               onMove={(x, y, sprint) => engineRef.current?.setMobileMove(x, y, sprint)}
               onLookDelta={(dx, dy) => engineRef.current?.applyLookDelta(dx, dy)}
               onShoot={() => engineRef.current?.triggerShoot()}
@@ -493,6 +497,8 @@ export default function App() {
               onZoomCycle={() => engineRef.current?.cycleZoomLevel()}
               onReload={() => engineRef.current?.triggerReload()}
               onJump={() => engineRef.current?.triggerMobileJump()}
+              onCrouchToggle={() => engineRef.current?.triggerCrouchToggle()}
+              onLeanToggle={(dir) => engineRef.current?.toggleMobileLean(dir)}
               onPause={() => {
                 setPaused(true);
                 engineRef.current?.setPaused(true);

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { getMapById, groundHeightAt, type MapDefinition } from '../shared/maps.ts';
-import { raycastPlayers, raycastWorld, stepPlayerPhysics, type PhysicsBody } from '../shared/physics.ts';
+import { getPlayerEyePosition, raycastPlayers, raycastWorld, stepPlayerPhysics, type PhysicsBody } from '../shared/physics.ts';
 import {
   SNIPER_CONFIG,
   type DamageEvent,
@@ -39,6 +39,8 @@ export interface HudTelemetry {
   reloadProgress: number;
   aiming: boolean;
   zoomLevel: ZoomLevel;
+  crouching: boolean;
+  lean: -1 | 0 | 1;
   crosshairSpread: number;
   rangeMeters: number | null;
   kills: number;
@@ -69,6 +71,8 @@ interface RemoteVisual {
   currentYaw: number;
   targetPitch: number;
   currentPitch: number;
+  currentCrouch: number;
+  currentLean: number;
   speed: number;
   stridePhase: number;
   state: PlayerNetState;
@@ -167,10 +171,15 @@ export class SniperGameEngine {
   private practiceHeadshots = 0;
   private matchPhase: 'lobby' | 'countdown' | 'playing' | 'ended' = 'playing';
 
-  // Scoping & Camera feel
+  // Scoping, Stance & Camera feel
   private aiming = false;
   private zoomLevel: ZoomLevel = 0;
   private preferredZoom: ZoomLevel = 2; // defaults to 4x when pressing RMB, cycle 2x/4x/8x
+  private crouching = false;
+  private currentCrouch = 0; // 0..1 damped
+  private targetLean: -1 | 0 | 1 = 0;
+  private currentLean = 0; // -1..1 damped
+  private mobileLean: -1 | 0 | 1 = 0;
   private currentFov = 68;
   private currentCamPos = new THREE.Vector3(0, 18, 44);
   private recoilPitch = 0;
@@ -340,6 +349,11 @@ export class SniperGameEngine {
     this.paused = false;
     this.aiming = false;
     this.zoomLevel = 0;
+    this.crouching = false;
+    this.currentCrouch = 0;
+    this.targetLean = 0;
+    this.currentLean = 0;
+    this.mobileLean = 0;
     this.heldKeys.clear();
     this.mobileMoveX = 0;
     this.mobileMoveY = 0;
@@ -454,8 +468,21 @@ export class SniperGameEngine {
 
   public triggerMobileJump(): void {
     if (this.mode !== 'menu' && !this.paused) {
+      this.crouching = false;
       this.jumpQueued = true;
     }
+  }
+
+  public triggerCrouchToggle(): void {
+    if (this.mode === 'menu' || this.paused || !this.localAlive) return;
+    this.crouching = !this.crouching;
+    this.emitHudNow();
+  }
+
+  public toggleMobileLean(dir: -1 | 1): void {
+    if (this.mode === 'menu' || this.paused || !this.localAlive) return;
+    this.mobileLean = this.mobileLean === dir ? 0 : dir;
+    this.emitHudNow();
   }
 
   public triggerAimToggle(): void {
@@ -580,6 +607,8 @@ export class SniperGameEngine {
           this.localBody.vz = 0;
           this.localYaw = ps.yaw;
           this.localPitch = 0;
+          this.crouching = false;
+          this.mobileLean = 0;
         } else if (distErr > 2.4 || snapshot.phase === 'countdown') {
           this.localBody.x = ps.x;
           this.localBody.y = ps.y;
@@ -606,6 +635,8 @@ export class SniperGameEngine {
           currentYaw: ps.yaw,
           targetPitch: ps.pitch,
           currentPitch: ps.pitch,
+          currentCrouch: ps.crouching ? 1 : 0,
+          currentLean: ps.lean ?? 0,
           speed: 0,
           stridePhase: 0,
           state: ps,
@@ -785,11 +816,14 @@ export class SniperGameEngine {
   }
 
   private computeReticleAimDirection(): Vec3 {
-    const eye: Vec3 = {
+    const eye: Vec3 = getPlayerEyePosition({
       x: this.localBody.x,
-      y: this.localBody.y + SNIPER_CONFIG.eyeHeight,
+      y: this.localBody.y,
       z: this.localBody.z,
-    };
+      yaw: this.localYaw,
+      crouching: this.crouching,
+      lean: this.targetLean,
+    });
 
     // Camera forward vector (including subtle scope sway + recoil)
     this.camera.getWorldDirection(_vA);
@@ -812,6 +846,9 @@ export class SniperGameEngine {
             x: rv.currentPos.x,
             y: rv.currentPos.y,
             z: rv.currentPos.z,
+            yaw: rv.currentYaw,
+            crouching: rv.state.crouching,
+            lean: rv.state.lean,
             alive: rv.state.alive,
           }))
         : this.practiceTargets.map((t) => ({
@@ -841,11 +878,14 @@ export class SniperGameEngine {
   }
 
   private resolvePracticeShot(dir: Vec3): void {
-    const eye: Vec3 = {
+    const eye: Vec3 = getPlayerEyePosition({
       x: this.localBody.x,
-      y: this.localBody.y + SNIPER_CONFIG.eyeHeight,
+      y: this.localBody.y,
       z: this.localBody.z,
-    };
+      yaw: this.localYaw,
+      crouching: this.crouching,
+      lean: this.targetLean,
+    });
     const worldHit = raycastWorld(this.currentMap, eye, dir, SNIPER_CONFIG.maxRange);
     const maxDist = worldHit ? worldHit.distance : SNIPER_CONFIG.maxRange;
 
@@ -1109,27 +1149,47 @@ export class SniperGameEngine {
       }
     }
 
-    // 4. Local Player Physics Prediction & Input Streaming
-    const { forward, right, sprint } = this.paused
+    // 4. Local Player Physics Prediction, Stance & Input Streaming
+    const { forward, right, sprint: rawSprint } = this.paused
       ? { forward: 0, right: 0, sprint: false }
       : this.getForwardStrafeInput();
     const jump = this.jumpQueued && !this.paused;
     this.jumpQueued = false;
 
+    // Auto-stand if player jumps or starts sprinting forward
+    if (jump || (rawSprint && this.crouching)) {
+      this.crouching = false;
+    }
+    const sprint = rawSprint && !this.crouching;
+
+    // Resolve Q (left = -1) and E (right = +1) lean input
+    if (this.paused || !this.localAlive) {
+      this.targetLean = 0;
+    } else {
+      const leanL = this.heldKeys.has('KeyQ') ? 1 : 0;
+      const leanR = this.heldKeys.has('KeyE') ? 1 : 0;
+      const keyLean = (leanR - leanL) as -1 | 0 | 1;
+      this.targetLean = keyLean !== 0 ? keyLean : this.mobileLean;
+    }
+
+    // Smooth exponential damping for crouch & lean transitions
+    this.currentCrouch = THREE.MathUtils.damp(this.currentCrouch, this.crouching ? 1 : 0, 14, dt);
+    this.currentLean = THREE.MathUtils.damp(this.currentLean, this.targetLean, 14, dt);
+
     const canMove = this.localAlive && (this.mode === 'practice' || this.matchPhase === 'playing');
     if (canMove) {
       stepPlayerPhysics(
         this.localBody,
-        { forward, right, jump, sprint, aiming: this.aiming, yaw: this.localYaw },
+        { forward, right, jump, sprint, aiming: this.aiming, crouching: this.crouching, yaw: this.localYaw },
         this.currentMap,
         dt,
       );
 
-      // Subtle tactical footsteps
+      // Subtle tactical footsteps (quieter/slower cadence when crouched)
       const horizSpeed = Math.hypot(this.localBody.vx, this.localBody.vz);
       if (this.localBody.grounded && horizSpeed > 1.2) {
         this.localStridePhase += dt * horizSpeed * 1.45;
-        this.footstepAccum += dt * (sprint ? 2.8 : 1.9);
+        this.footstepAccum += dt * (sprint ? 2.8 : this.crouching ? 1.15 : 1.9);
         if (this.footstepAccum >= 1) {
           this.footstepAccum = 0;
           this.sound.playFootstep(sprint);
@@ -1139,7 +1199,7 @@ export class SniperGameEngine {
       }
     }
 
-    // Stream movement input to authoritative multiplayer server (~33Hz)
+    // Stream movement & stance input to authoritative multiplayer server (~33Hz)
     if (this.mode === 'multiplayer') {
       this.inputSendAccum += dt;
       if (this.inputSendAccum >= 0.03) {
@@ -1150,6 +1210,8 @@ export class SniperGameEngine {
           right: canMove ? right : 0,
           jump: canMove && jump,
           sprint: canMove && sprint,
+          crouching: this.crouching,
+          lean: this.targetLean,
           aiming: this.aiming,
           zoomLevel: this.zoomLevel,
           yaw: this.localYaw,
@@ -1160,14 +1222,27 @@ export class SniperGameEngine {
       }
     }
 
-    // 5. Animate Local Operator Rig
+    // 5. Animate Local Operator Rig (Crouch squat + Q/E lateral lean + stride)
     if (this.localRig) {
       this.localRig.root.visible = this.localAlive && !this.aiming;
       this.localRig.root.position.set(this.localBody.x, this.localBody.y, this.localBody.z);
       this.localRig.root.rotation.y = this.localYaw;
-      this.localRig.upperBody.rotation.x = this.localPitch * 0.55;
-      this.localRig.headGroup.rotation.x = this.localPitch * 0.45;
-      const stride = Math.sin(this.localStridePhase) * 0.55;
+
+      const c = this.currentCrouch;
+      const l = this.currentLean;
+      this.localRig.pelvis.position.y = 0.84 - c * 0.34;
+      this.localRig.leftLeg.position.y = 0.78 - c * 0.24;
+      this.localRig.rightLeg.position.y = 0.78 - c * 0.24;
+      this.localRig.leftLeg.scale.y = 1 - c * 0.31;
+      this.localRig.rightLeg.scale.y = 1 - c * 0.31;
+
+      this.localRig.upperBody.position.set(l * 0.34, 0.92 - c * 0.36 - Math.abs(l) * 0.06, 0);
+      this.localRig.upperBody.rotation.x = this.localPitch * 0.55 + c * 0.12;
+      this.localRig.upperBody.rotation.z = -l * 0.34;
+      this.localRig.headGroup.rotation.x = this.localPitch * 0.45 - c * 0.1;
+      this.localRig.headGroup.rotation.z = -l * 0.1;
+
+      const stride = Math.sin(this.localStridePhase) * (0.55 - c * 0.2);
       this.localRig.leftLeg.rotation.x = stride;
       this.localRig.rightLeg.rotation.x = -stride;
       this.localRig.shieldRing.visible = this.localSpawnProtected;
@@ -1180,7 +1255,7 @@ export class SniperGameEngine {
       this.localRig.rifleGroup.rotation.z = reloadTilt * 0.45;
     }
 
-    // 6. Interpolate Remote Operators
+    // 6. Interpolate Remote Operators (including live crouch & Q/E lean)
     for (const rv of this.remoteVisuals.values()) {
       const alive = rv.state.alive;
       rv.rig.root.visible = alive;
@@ -1195,22 +1270,40 @@ export class SniperGameEngine {
       while (dyaw < -Math.PI) dyaw += Math.PI * 2;
       rv.currentYaw += dyaw * lerpFactor;
       rv.currentPitch = THREE.MathUtils.lerp(rv.currentPitch, rv.targetPitch, lerpFactor);
+      rv.currentCrouch = THREE.MathUtils.damp(rv.currentCrouch, rv.state.crouching ? 1 : 0, 14, dt);
+      rv.currentLean = THREE.MathUtils.damp(rv.currentLean, rv.state.lean ?? 0, 14, dt);
+
+      const rc = rv.currentCrouch;
+      const rl = rv.currentLean;
 
       rv.rig.root.position.copy(rv.currentPos);
       rv.rig.root.rotation.y = rv.currentYaw;
-      rv.rig.upperBody.rotation.x = rv.currentPitch * 0.55;
-      rv.rig.headGroup.rotation.x = rv.currentPitch * 0.45;
+      rv.rig.pelvis.position.y = 0.84 - rc * 0.34;
+      rv.rig.leftLeg.position.y = 0.78 - rc * 0.24;
+      rv.rig.rightLeg.position.y = 0.78 - rc * 0.24;
+      rv.rig.leftLeg.scale.y = 1 - rc * 0.31;
+      rv.rig.rightLeg.scale.y = 1 - rc * 0.31;
+
+      rv.rig.upperBody.position.set(rl * 0.34, 0.92 - rc * 0.36 - Math.abs(rl) * 0.06, 0);
+      rv.rig.upperBody.rotation.x = rv.currentPitch * 0.55 + rc * 0.12;
+      rv.rig.upperBody.rotation.z = -rl * 0.34;
+      rv.rig.headGroup.rotation.x = rv.currentPitch * 0.45 - rc * 0.1;
+      rv.rig.headGroup.rotation.z = -rl * 0.1;
 
       if (rv.speed > 0.6) {
         rv.stridePhase += dt * rv.speed * 1.45;
       }
-      const s = rv.speed > 0.6 ? Math.sin(rv.stridePhase) * 0.55 : 0;
+      const s = rv.speed > 0.6 ? Math.sin(rv.stridePhase) * (0.55 - rc * 0.2) : 0;
       rv.rig.leftLeg.rotation.x = s;
       rv.rig.rightLeg.rotation.x = -s;
 
       // Scope glint visible when opponent is aiming down sights toward camera!
       rv.rig.scopeGlint.visible = rv.state.aiming && rv.state.zoomLevel >= 1;
       rv.rig.shieldRing.visible = rv.state.spawnProtected;
+
+      // Keep floating nameplate & health bar snug above crouched/leaned head
+      rv.rig.nameSprite.position.set(rl * 0.36, 2.24 - rc * 0.48, 0);
+      rv.rig.hpBarGroup.position.set(rl * 0.36, 1.98 - rc * 0.48, 0);
 
       // Update floating health bar
       const hpRatio = Math.max(0, Math.min(1, rv.state.hp / SNIPER_CONFIG.maxHealth));
@@ -1256,8 +1349,11 @@ export class SniperGameEngine {
     this.shakeIntensity = THREE.MathUtils.damp(this.shakeIntensity, 0, 12, dt);
     this.swayTime += dt;
 
-    // Breathing sway when scoped (subtle, skill-rewarding)
-    const swayMult = this.aiming ? (this.zoomLevel === 3 ? 0.0028 : this.zoomLevel === 2 ? 0.0019 : 0.0012) : 0;
+    // Breathing sway when scoped (40% steadier while crouched!)
+    const crouchSteady = 1 - this.currentCrouch * 0.4;
+    const swayMult =
+      (this.aiming ? (this.zoomLevel === 3 ? 0.0028 : this.zoomLevel === 2 ? 0.0019 : 0.0012) : 0) *
+      crouchSteady;
     const swayX = Math.sin(this.swayTime * 1.45) * swayMult;
     const swayY = Math.cos(this.swayTime * 2.15) * swayMult * 0.7;
 
@@ -1280,35 +1376,61 @@ export class SniperGameEngine {
       this.camera.updateProjectionMatrix();
     }
 
-    // Eye pivot position
-    const eyeX = this.localBody.x;
-    const eyeY = this.localBody.y + SNIPER_CONFIG.eyeHeight;
-    const eyeZ = this.localBody.z;
+    // Eye pivot position shifted smoothly by crouch height and Q/E lateral lean
+    const baseEyeH = THREE.MathUtils.lerp(
+      SNIPER_CONFIG.eyeHeight,
+      SNIPER_CONFIG.crouchEyeHeight,
+      this.currentCrouch,
+    );
+    const leanRightX = Math.cos(effYaw);
+    const leanRightZ = -Math.sin(effYaw);
+    let leanShift = this.currentLean * SNIPER_CONFIG.leanOffset;
+
+    // Prevent leaning eye/camera into a solid wall
+    const centerEyeY = this.localBody.y + baseEyeH - Math.abs(this.currentLean) * 0.08;
+    if (Math.abs(leanShift) > 0.03) {
+      const sign = Math.sign(leanShift);
+      const leanWallHit = raycastWorld(
+        this.currentMap,
+        { x: this.localBody.x, y: centerEyeY, z: this.localBody.z },
+        { x: leanRightX * sign, y: 0, z: leanRightZ * sign },
+        Math.abs(leanShift) + 0.24,
+      );
+      if (leanWallHit) {
+        leanShift = sign * Math.max(0, leanWallHit.distance - 0.24);
+      }
+    }
+
+    const eyeX = this.localBody.x + leanRightX * leanShift;
+    const eyeY = centerEyeY;
+    const eyeZ = this.localBody.z + leanRightZ * leanShift;
 
     if (!this.localAlive) {
       // Elevated spectator orbit over elimination spot while waiting for respawn
       const orbitA = this.elapsedSec * 0.55;
       _camDesired.set(eyeX + Math.cos(orbitA) * 7, eyeY + 5.5, eyeZ + Math.sin(orbitA) * 7);
       this.currentCamPos.lerp(_camDesired, 1 - Math.exp(-6 * dt));
+      this.camera.up.set(0, 1, 0);
       this.camera.position.copy(this.currentCamPos);
       this.camera.lookAt(eyeX, eyeY, eyeZ);
       return;
     }
 
     if (this.aiming) {
-      // Scoped first-person optic camera anchored right at eye height
+      // Scoped first-person optic camera anchored right at crouched/leaned eye height with tactical roll
       const shakeX = (Math.random() - 0.5) * this.shakeIntensity;
       const shakeY = (Math.random() - 0.5) * this.shakeIntensity;
+      this.camera.up.set(0, 1, 0);
       this.camera.position.set(eyeX + shakeX, eyeY + shakeY, eyeZ);
       this.camera.rotation.order = 'YXZ';
       this.camera.rotation.y = effYaw;
       this.camera.rotation.x = effPitch;
-      this.camera.rotation.z = 0;
+      this.camera.rotation.z = -this.currentLean * SNIPER_CONFIG.leanRollRad;
       this.currentCamPos.copy(this.camera.position);
       return;
     }
 
-    // Third-Person Over-The-Shoulder Camera (behind & slightly above right shoulder)
+    // Third-Person Over-The-Shoulder Camera (dynamically mirrors shoulder side when leaning left with Q!)
     const sinY = Math.sin(effYaw);
     const cosY = Math.cos(effYaw);
     const cosP = Math.cos(effPitch);
@@ -1319,11 +1441,11 @@ export class SniperGameEngine {
     // Right shoulder vector
     _vC.set(cosY, 0, -sinY).normalize();
 
-    const shoulderOffsetRight = 0.72;
-    const shoulderOffsetUp = 0.34;
-    const followDist = 3.85;
+    const shoulderOffsetRight = 0.72 + this.currentLean * 0.55;
+    const shoulderOffsetUp = 0.34 - this.currentCrouch * 0.1;
+    const followDist = 3.85 - this.currentCrouch * 0.35;
 
-    // Anchor pivot at right shoulder
+    // Anchor pivot at shoulder
     _camTarget.set(
       eyeX + _vC.x * shoulderOffsetRight,
       eyeY + shoulderOffsetUp,
@@ -1351,7 +1473,7 @@ export class SniperGameEngine {
     }
 
     // Prevent camera dipping underground
-    const minCamY = groundHeightAt(this.currentMapId, _camDesired.x, _camDesired.z) + 0.45;
+    const minCamY = groundHeightAt(this.currentMapId, _camDesired.x, _camDesired.z) + 0.4;
     if (_camDesired.y < minCamY) _camDesired.y = minCamY;
 
     // Smooth camera follow
@@ -1365,6 +1487,10 @@ export class SniperGameEngine {
       this.currentCamPos.y + shakeY,
       this.currentCamPos.z,
     );
+
+    // Apply subtle tactical camera roll while leaning in third-person
+    const rollAngle = -this.currentLean * SNIPER_CONFIG.leanRollRad * 0.72;
+    this.camera.up.set(0, 1, 0).applyAxisAngle(_vB, rollAngle);
 
     // Look ahead from shoulder pivot along aim vector
     _vA.copy(_camTarget).addScaledVector(_vB, 42);
@@ -1389,7 +1515,9 @@ export class SniperGameEngine {
       reloadProgress: this.localReloadProgress,
       aiming: this.aiming,
       zoomLevel: this.zoomLevel,
-      crosshairSpread: spread,
+      crouching: this.crouching,
+      lean: this.targetLean,
+      crosshairSpread: spread * (this.crouching ? 0.65 : 1),
       rangeMeters: this.rangeMeters,
       kills: this.localKills,
       deaths: this.localDeaths,
@@ -1436,10 +1564,13 @@ export class SniperGameEngine {
 
     if (e.code === 'Space' && !e.repeat) {
       e.preventDefault();
+      this.crouching = false;
       this.jumpQueued = true;
+    } else if (e.code === 'KeyC' && !e.repeat) {
+      this.triggerCrouchToggle();
     } else if (e.code === 'KeyR' && !e.repeat) {
       this.triggerReload();
-    } else if ((e.code === 'KeyQ' || e.code === 'KeyE') && !e.repeat) {
+    } else if ((e.code === 'KeyF' || e.code === 'KeyV') && !e.repeat) {
       this.cycleZoomLevel();
     }
   };

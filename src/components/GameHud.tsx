@@ -353,6 +353,14 @@ export const GameHud: React.FC<GameHudProps> = ({
             style={{ width: `${Math.max(0, Math.min(100, hud.hp))}%` }}
           />
         </div>
+        <div className="mt-2 flex items-center justify-between text-[11px] font-mono-tabular text-slate-400">
+          <span className={hud.crouching ? 'text-[#E5A024] font-semibold' : 'text-slate-400'}>
+            {hud.crouching ? 'CROUCH (C)' : 'STAND (C)'}
+          </span>
+          <span className={hud.lean !== 0 ? 'text-sky-300 font-semibold' : 'text-slate-500'}>
+            {hud.lean < 0 ? 'LEAN L (Q)' : hud.lean > 0 ? 'LEAN R (E)' : 'Q/E LEAN'}
+          </span>
+        </div>
       </div>
 
       {/* 7. Bottom-Right Sniper Ammo & Reload Cluster */}

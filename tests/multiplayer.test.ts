@@ -3,12 +3,14 @@ import http from 'node:http';
 import { Server as SocketIOServer } from 'socket.io';
 import { io as createClient, type Socket } from 'socket.io-client';
 import { GameServer } from '../server/gameServer.ts';
-import type {
-  HitConfirmEvent,
-  KillFeedEntry,
-  MatchEndPayload,
-  RoomSnapshot,
-  WorldSnapshot,
+import { getPlayerEyePosition, raycastPlayers } from '../src/shared/physics.ts';
+import {
+  SNIPER_CONFIG,
+  type HitConfirmEvent,
+  type KillFeedEntry,
+  type MatchEndPayload,
+  type RoomSnapshot,
+  type WorldSnapshot,
 } from '../src/shared/types.ts';
 
 function waitForEvent<T>(socket: Socket, event: string, predicate?: (data: T) => boolean, timeoutMs = 8000): Promise<T> {
@@ -137,6 +139,8 @@ async function runTests(): Promise<void> {
         right: 0,
         jump: false,
         sprint: true,
+        crouching: false,
+        lean: 0,
         aiming: false,
         zoomLevel: 0,
         yaw: 0,
@@ -155,6 +159,105 @@ async function runTests(): Promise<void> {
     );
     assert(movedWorld);
     console.log('✓ Real-time movement synced authoritatively from server to remote client');
+
+    // 7b. Crouch & Lean synchronization + hitbox verification
+    c1.emit('player:input', {
+      seq: 9,
+      forward: 0,
+      right: 0,
+      jump: false,
+      sprint: false,
+      crouching: true,
+      lean: 1,
+      aiming: false,
+      zoomLevel: 0,
+      yaw: 0,
+      pitch: 0,
+      dt: 0.04,
+    });
+    const crouchedLeanWorld = await waitForEvent<WorldSnapshot>(
+      c2,
+      'game:world',
+      (w) => {
+        const p1 = w.players.find((p) => p.id === c1.id);
+        return Boolean(p1 && p1.crouching === true && p1.lean === 1);
+      },
+      3000,
+    );
+    assert(crouchedLeanWorld);
+
+    c1.emit('player:input', {
+      seq: 10,
+      forward: 0,
+      right: 0,
+      jump: false,
+      sprint: false,
+      crouching: false,
+      lean: -1,
+      aiming: false,
+      zoomLevel: 0,
+      yaw: 0,
+      pitch: 0,
+      dt: 0.04,
+    });
+    const leanLeftWorld = await waitForEvent<WorldSnapshot>(
+      c2,
+      'game:world',
+      (w) => {
+        const p1 = w.players.find((p) => p.id === c1.id);
+        return Boolean(p1 && p1.crouching === false && p1.lean === -1);
+      },
+      3000,
+    );
+    assert(leanLeftWorld);
+
+    // Return c1 to standing neutral before shot test
+    c1.emit('player:input', {
+      seq: 11,
+      forward: 0,
+      right: 0,
+      jump: false,
+      sprint: false,
+      crouching: false,
+      lean: 0,
+      aiming: false,
+      zoomLevel: 0,
+      yaw: 0,
+      pitch: 0,
+      dt: 0.04,
+    });
+
+    // Verify eye position & crouched/leaning headshot raycast physics
+    const target = {
+      id: 't1',
+      x: 0,
+      y: 0,
+      z: -10,
+      yaw: 0,
+      crouching: true,
+      lean: 1,
+      alive: true,
+      spawnProtected: false,
+    };
+    const crouchEye = getPlayerEyePosition(target);
+    assert(Math.abs(crouchEye.y - (SNIPER_CONFIG.crouchEyeHeight - 0.08)) < 0.01);
+    assert(Math.abs(crouchEye.x - SNIPER_CONFIG.leanOffset) < 0.01);
+
+    // Shot at standing head height (x=0, y=1.56) should miss crouched+leaning target
+    const missStanding = raycastPlayers({ x: 0, y: 1.56, z: 0 }, { x: 0, y: 0, z: -1 }, 50, 'shooter', [target]);
+    assert.equal(missStanding, null);
+
+    // Shot at crouched+leaning head position should register a headshot
+    const hitCrouchedLean = raycastPlayers(
+      { x: crouchEye.x, y: crouchEye.y, z: 0 },
+      { x: 0, y: 0, z: -1 },
+      50,
+      'shooter',
+      [target],
+    );
+    assert(hitCrouchedLean);
+    assert.equal(hitCrouchedLean.hitPart, 'head');
+    console.log('✓ Crouch and lean replicated authoritatively with accurate lowered/shifted hitboxes');
 
     // 8. Authoritative headshot combat, kill feed & match end
     // Wait for spawn protection (4.5s from countdown start -> ~1.5s into playing) to expire

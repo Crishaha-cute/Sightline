@@ -23,8 +23,37 @@ export interface PlayerHitTarget {
   x: number;
   y: number;
   z: number;
+  yaw?: number;
+  crouching?: boolean;
+  lean?: number;
   alive: boolean;
   spawnProtected?: boolean;
+}
+
+/**
+ * Computes authoritative eye/head world offset accounting for crouch stance and Q/E lateral lean.
+ */
+export function getPlayerEyePosition(p: {
+  x: number;
+  y: number;
+  z: number;
+  yaw?: number;
+  crouching?: boolean;
+  lean?: number;
+}): Vec3 {
+  const yaw = p.yaw ?? 0;
+  const lean = Math.max(-1, Math.min(1, p.lean ?? 0));
+  const baseEye = p.crouching ? SNIPER_CONFIG.crouchEyeHeight : SNIPER_CONFIG.eyeHeight;
+  // Local right vector for yaw (forward is (-sinY, 0, -cosY), right is (cosY, 0, -sinY))
+  const rightX = Math.cos(yaw);
+  const rightZ = -Math.sin(yaw);
+  const sideShift = lean * SNIPER_CONFIG.leanOffset;
+  const leanDrop = Math.abs(lean) * 0.08;
+  return {
+    x: p.x + rightX * sideShift,
+    y: p.y + baseEye - leanDrop,
+    z: p.z + rightZ * sideShift,
+  };
 }
 
 export interface PlayerRayHit {
@@ -72,13 +101,15 @@ export function getRampSurfaceY(block: MapBlock, x: number, z: number, pad = 0):
  */
 export function stepPlayerPhysics(
   body: PhysicsBody,
-  input: Pick<PlayerInputState, 'forward' | 'right' | 'jump' | 'sprint' | 'aiming' | 'yaw'>,
+  input: Pick<PlayerInputState, 'forward' | 'right' | 'jump' | 'sprint' | 'aiming' | 'yaw'> & {
+    crouching?: boolean;
+  },
   map: MapDefinition,
   rawDt: number,
 ): void {
   const dt = Math.max(0.001, Math.min(rawDt, 0.05));
   const r = SNIPER_CONFIG.playerRadius;
-  const h = SNIPER_CONFIG.playerHeight;
+  const h = input.crouching ? SNIPER_CONFIG.crouchHeight : SNIPER_CONFIG.playerHeight;
 
   // Clamp directional input length to 1
   let fwd = Math.max(-1, Math.min(1, input.forward));
@@ -91,7 +122,9 @@ export function stepPlayerPhysics(
 
   // Compute movement speed based on stance
   let moveSpeed: number = SNIPER_CONFIG.walkSpeed;
-  if (input.aiming) {
+  if (input.crouching) {
+    moveSpeed = input.aiming ? SNIPER_CONFIG.crouchSpeed * 0.78 : SNIPER_CONFIG.crouchSpeed;
+  } else if (input.aiming) {
     moveSpeed = SNIPER_CONFIG.aimSpeed;
   } else if (input.sprint && fwd > 0.25) {
     moveSpeed = SNIPER_CONFIG.sprintSpeed;
@@ -512,25 +545,27 @@ export function raycastPlayers(
   for (const p of players) {
     if (p.id === shooterId || !p.alive) continue;
 
-    // Head hitbox sphere (centered at helmet/head height)
-    const headCenter: Vec3 = {
-      x: p.x,
-      y: p.y + 1.56,
-      z: p.z,
-    };
+    // Head hitbox sphere shifts smoothly with crouch and Q/E lean
+    const headCenter = getPlayerEyePosition(p);
     const headT = intersectRaySphere(origin, dir, headCenter, SNIPER_CONFIG.headRadius + 0.03, bestDist);
 
-    // Body hitbox AABB (torso + legs)
+    // Body hitbox AABB (shifts upper half slightly with lean and compresses vertically when crouching)
+    const yaw = p.yaw ?? 0;
+    const lean = Math.max(-1, Math.min(1, p.lean ?? 0));
+    const torsoShift = lean * SNIPER_CONFIG.leanOffset * 0.45;
+    const torsoX = p.x + Math.cos(yaw) * torsoShift;
+    const torsoZ = p.z - Math.sin(yaw) * torsoShift;
+    const bodyTop = p.crouching ? 0.92 : 1.38;
     const bodyHalfW = 0.36;
     const bodyHit = intersectRayAABB(
       origin,
       dir,
-      p.x - bodyHalfW,
+      torsoX - bodyHalfW,
       p.y + 0.02,
-      p.z - bodyHalfW,
-      p.x + bodyHalfW,
-      p.y + 1.38,
-      p.z + bodyHalfW,
+      torsoZ - bodyHalfW,
+      torsoX + bodyHalfW,
+      p.y + bodyTop,
+      torsoZ + bodyHalfW,
       bestDist,
     );
 

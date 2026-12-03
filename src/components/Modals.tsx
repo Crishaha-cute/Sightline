@@ -224,10 +224,11 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ onClose }) => {
               <h3 className="font-display text-sm font-semibold text-white mb-2.5">Desktop Controls</h3>
               <ul className="space-y-1.5 text-xs text-slate-300">
                 <li className="flex justify-between"><span>Move</span><span className="font-mono-tabular text-slate-100">W A S D</span></li>
-                <li className="flex justify-between"><span>Aim &amp; Look</span><span className="font-mono-tabular text-slate-100">Mouse</span></li>
+                <li className="flex justify-between"><span>Crouch (Steadier Aim)</span><span className="font-mono-tabular text-slate-100">C</span></li>
+                <li className="flex justify-between"><span>Lean Left / Right</span><span className="font-mono-tabular text-slate-100">Q / E</span></li>
                 <li className="flex justify-between"><span>Fire Sniper</span><span className="font-mono-tabular text-slate-100">Left Click</span></li>
                 <li className="flex justify-between"><span>Aim Down Sights</span><span className="font-mono-tabular text-slate-100">Hold Right Click</span></li>
-                <li className="flex justify-between"><span>Cycle Zoom (2x/4x/8x)</span><span className="font-mono-tabular text-slate-100">Scroll / Q / E</span></li>
+                <li className="flex justify-between"><span>Cycle Zoom (2x/4x/8x)</span><span className="font-mono-tabular text-slate-100">Scroll / F</span></li>
                 <li className="flex justify-between"><span>Reload</span><span className="font-mono-tabular text-slate-100">R</span></li>
                 <li className="flex justify-between"><span>Jump / Sprint</span><span className="font-mono-tabular text-slate-100">Space / Shift</span></li>
                 <li className="flex justify-between"><span>Scoreboard / Pause</span><span className="font-mono-tabular text-slate-100">Tab / Esc</span></li>

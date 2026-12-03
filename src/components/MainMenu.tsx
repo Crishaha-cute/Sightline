@@ -320,7 +320,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       {/* Bottom Control Hint & Developer Credit */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-400 pointer-events-auto">
         <p className="tracking-wide">
-          WASD Move · Mouse Aim · LMB Shoot · RMB Scope · Scroll Zoom · R Reload · Esc Pause
+          WASD Move · C Crouch · Q/E Lean · LMB Shoot · RMB Scope · Scroll/F Zoom · R Reload · Esc Pause
         </p>
         <p className="text-slate-400/90 whitespace-nowrap shrink-0">
           Developed by <span className="text-slate-200 font-medium">Cris Manzano</span>

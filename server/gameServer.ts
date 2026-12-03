@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import type { Server as SocketIOServer, Socket } from 'socket.io';
 import { getMapById, groundHeightAt } from '../src/shared/maps.ts';
-import { raycastPlayers, raycastWorld, stepPlayerPhysics } from '../src/shared/physics.ts';
+import { getPlayerEyePosition, raycastPlayers, raycastWorld, stepPlayerPhysics } from '../src/shared/physics.ts';
 import {
   DEFAULT_ROOM_SETTINGS,
   OPERATOR_ACCENT_COLORS,
@@ -41,6 +41,8 @@ interface ServerPlayer {
   pitch: number;
   grounded: boolean;
   sprinting: boolean;
+  crouching: boolean;
+  lean: number;
   aiming: boolean;
   zoomLevel: ZoomLevel;
   hp: number;
@@ -249,6 +251,8 @@ export class GameServer {
       pitch: 0,
       grounded: true,
       sprinting: false,
+      crouching: false,
+      lean: 0,
       aiming: false,
       zoomLevel: 0,
       hp: SNIPER_CONFIG.maxHealth,
@@ -339,6 +343,8 @@ export class GameServer {
         lastProcessedSeq: p.lastProcessedSeq,
         grounded: p.grounded,
         sprinting: p.sprinting,
+        crouching: p.crouching,
+        lean: Math.round(p.lean * 100) / 100,
       });
     }
 
@@ -371,6 +377,8 @@ export class GameServer {
     p.pitch = 0;
     p.grounded = true;
     p.sprinting = false;
+    p.crouching = false;
+    p.lean = 0;
     p.aiming = false;
     p.zoomLevel = 0;
     p.hp = SNIPER_CONFIG.maxHealth;
@@ -405,6 +413,8 @@ export class GameServer {
       p.pitch = 0;
       p.grounded = true;
       p.sprinting = false;
+      p.crouching = false;
+      p.lean = 0;
       p.aiming = false;
       p.zoomLevel = 0;
       p.hp = SNIPER_CONFIG.maxHealth;
@@ -839,6 +849,12 @@ export class GameServer {
         player.aiming = aiming;
         player.zoomLevel = (aiming ? Math.max(1, Math.round(zoomRaw)) : 0) as ZoomLevel;
 
+        const crouching = Boolean(input?.crouching);
+        const leanRaw = clampFinite(input?.lean, -1, 1, 0);
+        const lean = leanRaw > 0.2 ? 1 : leanRaw < -0.2 ? -1 : 0;
+        player.crouching = crouching;
+        player.lean = lean;
+
         // Freeze horizontal movement during initial 3-2-1 countdown, allow looking around
         if (room.phase === 'countdown') {
           player.vx = 0;
@@ -849,8 +865,11 @@ export class GameServer {
 
         const forward = clampFinite(input?.forward, -1, 1, 0);
         const right = clampFinite(input?.right, -1, 1, 0);
-        const sprint = Boolean(input?.sprint) && !aiming && forward > 0.25;
+        const sprint = Boolean(input?.sprint) && !aiming && !crouching && forward > 0.25;
         const jump = Boolean(input?.jump);
+        if (jump && player.grounded) {
+          player.crouching = false;
+        }
         const dt = Math.min(clampFinite(input?.dt, 0.005, 0.05, elapsedSec), 0.05);
 
         player.sprinting = sprint;
@@ -858,7 +877,7 @@ export class GameServer {
         const map = getMapById(room.settings.mapId);
         stepPlayerPhysics(
           player,
-          { forward, right, jump, sprint, aiming, yaw },
+          { forward, right, jump, sprint, aiming, crouching: player.crouching, yaw },
           map,
           dt,
         );
@@ -934,12 +953,8 @@ export class GameServer {
           shooter.reloadingUntil = now + 350 + SNIPER_CONFIG.reloadDurationMs;
         }
 
-        // Authoritative shot origin at shooter's eye height (cannot shoot through walls)
-        const origin: Vec3 = {
-          x: shooter.x,
-          y: shooter.y + SNIPER_CONFIG.eyeHeight,
-          z: shooter.z,
-        };
+        // Authoritative shot origin at shooter's crouched/leaned eye position (cannot shoot through walls)
+        const origin: Vec3 = getPlayerEyePosition(shooter);
 
         const map = getMapById(room.settings.mapId);
         const worldHit = raycastWorld(map, origin, dir, SNIPER_CONFIG.maxRange);
@@ -950,6 +965,9 @@ export class GameServer {
           x: p.x,
           y: p.y,
           z: p.z,
+          yaw: p.yaw,
+          crouching: p.crouching,
+          lean: p.lean,
           alive: p.alive,
           spawnProtected: p.spawnProtectedUntil > now,
         }));

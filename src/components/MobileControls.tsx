@@ -5,6 +5,8 @@ import type { ZoomLevel } from '../shared/types.ts';
 interface MobileControlsProps {
   aiming: boolean;
   zoomLevel: ZoomLevel;
+  crouching: boolean;
+  lean: -1 | 0 | 1;
   onMove: (x: number, y: number, sprint: boolean) => void;
   onLookDelta: (dx: number, dy: number) => void;
   onShoot: () => void;
@@ -12,6 +14,8 @@ interface MobileControlsProps {
   onZoomCycle: () => void;
   onReload: () => void;
   onJump: () => void;
+  onCrouchToggle: () => void;
+  onLeanToggle: (dir: -1 | 1) => void;
   onPause: () => void;
   onScoreboardToggle: () => void;
 }
@@ -19,6 +23,8 @@ interface MobileControlsProps {
 export const MobileControls: React.FC<MobileControlsProps> = ({
   aiming,
   zoomLevel,
+  crouching,
+  lean,
   onMove,
   onLookDelta,
   onShoot,
@@ -26,6 +32,8 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   onZoomCycle,
   onReload,
   onJump,
+  onCrouchToggle,
+  onLeanToggle,
   onPause,
   onScoreboardToggle,
 }) => {
@@ -176,6 +184,60 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
 
       {/* Bottom-Right Ergonomic Action Cluster */}
       <div className="fixed bottom-6 right-6 flex flex-col items-end gap-3 pointer-events-auto">
+        {/* Stance & Peek Row: Lean L, Lean R, Crouch */}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onTouchStart={(e) => {
+              e.stopPropagation();
+              onLeanToggle(-1);
+            }}
+            onClick={() => onLeanToggle(-1)}
+            aria-label="Lean Left"
+            className={`w-11 h-11 rounded-full border text-xs font-mono-tabular font-bold flex items-center justify-center active:scale-95 ${
+              lean === -1
+                ? 'bg-[#E5A024] border-white text-slate-950'
+                : 'bg-[#0B0F17]/85 border-white/18 text-slate-100'
+            }`}
+          >
+            Q
+          </button>
+
+          <button
+            type="button"
+            onTouchStart={(e) => {
+              e.stopPropagation();
+              onLeanToggle(1);
+            }}
+            onClick={() => onLeanToggle(1)}
+            aria-label="Lean Right"
+            className={`w-11 h-11 rounded-full border text-xs font-mono-tabular font-bold flex items-center justify-center active:scale-95 ${
+              lean === 1
+                ? 'bg-[#E5A024] border-white text-slate-950'
+                : 'bg-[#0B0F17]/85 border-white/18 text-slate-100'
+            }`}
+          >
+            E
+          </button>
+
+          <button
+            type="button"
+            onTouchStart={(e) => {
+              e.stopPropagation();
+              onCrouchToggle();
+            }}
+            onClick={onCrouchToggle}
+            aria-label="Crouch"
+            className={`h-11 px-3 rounded-full border text-xs font-mono-tabular font-bold flex items-center justify-center active:scale-95 ${
+              crouching
+                ? 'bg-[#E5A024] border-white text-slate-950'
+                : 'bg-[#0B0F17]/85 border-white/18 text-slate-100'
+            }`}
+          >
+            CRCH
+          </button>
+        </div>
+
         {/* Upper Utility Row: Zoom, Reload, Jump */}
         <div className="flex items-center gap-2.5">
           <button

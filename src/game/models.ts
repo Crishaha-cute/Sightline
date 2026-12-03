@@ -4,6 +4,7 @@ import type { MaterialLibrary } from './materials.ts';
 
 export interface OperatorRig {
   root: THREE.Group;
+  pelvis: THREE.Mesh;
   upperBody: THREE.Group;
   headGroup: THREE.Group;
   leftLeg: THREE.Group;
@@ -411,6 +412,7 @@ export function createOperatorRig(
 
   return {
     root,
+    pelvis,
     upperBody,
     headGroup,
     leftLeg,
