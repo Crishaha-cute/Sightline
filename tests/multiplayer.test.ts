@@ -314,20 +314,48 @@ async function runTests(): Promise<void> {
     assert.equal(stats.players, 0);
     console.log('✓ Empty room automatically cleaned up');
 
-    // 10. Separate direct line-of-sight headshot elimination test
+    // 10. Sniper Game Modes verification (One in the Chamber, Elimination, King of the Vantage)
     const c3 = createClient(url, { transports: ['websocket'] });
     const c4 = createClient(url, { transports: ['websocket'] });
     await Promise.all([waitForEvent(c3, 'connect'), waitForEvent(c4, 'connect')]);
     const r2 = await emitAck<{ ok: boolean; room?: RoomSnapshot }>(c3, 'room:create', { name: 'Viper' });
     await emitAck(c4, 'room:join', { code: r2.room!.code, name: 'Hawk' });
-    await emitAck(c3, 'room:settings', { scoreLimit: 1, headshotDamage: 100 });
+
+    // 10a. One in the Chamber -> 1 bullet maxAmmo
+    await emitAck(c3, 'room:settings', { gameMode: 'one_in_chamber', scoreLimit: 10 });
     c4.emit('room:ready', { ready: true });
     await waitForEvent<RoomSnapshot>(c3, 'room:updated', (r) => r.players.every((p) => p.ready));
     await emitAck(c3, 'room:start');
-    const w2 = await waitForEvent<WorldSnapshot>(c3, 'game:world', (w) => w.phase === 'playing', 6000);
+    const oicWorld = await waitForEvent<WorldSnapshot>(c3, 'game:world', (w) => w.phase === 'countdown', 3000);
+    assert.equal(oicWorld.modeState.gameMode, 'one_in_chamber');
+    assert.equal(oicWorld.players[0].maxAmmo, 1);
+    assert.equal(oicWorld.players[0].ammo, 1);
+    console.log('✓ One in the Chamber mode enforces 1-round chamber');
 
-    // Move c3 & c4 slightly toward clear central open lane if needed via physics, or test direct raycast helper
-    assert.equal(w2.players.length, 2);
+    // Return to lobby and verify Elimination Rounds safe zone state
+    await emitAck(c3, 'room:returnLobby');
+    await emitAck(c3, 'room:settings', { gameMode: 'elimination', scoreLimit: 3 });
+    c4.emit('room:ready', { ready: true });
+    await waitForEvent<RoomSnapshot>(c3, 'room:updated', (r) => r.players.every((p) => p.ready));
+    await emitAck(c3, 'room:start');
+    const elimWorld = await waitForEvent<WorldSnapshot>(c3, 'game:world', (w) => w.phase === 'countdown', 3000);
+    assert.equal(elimWorld.modeState.gameMode, 'elimination');
+    assert.equal(elimWorld.modeState.roundNumber, 1);
+    assert.equal(elimWorld.modeState.roundWinsTarget, 3);
+    assert(elimWorld.modeState.safeZone && elimWorld.modeState.safeZone.radius > 50);
+    console.log('✓ Elimination Rounds mode initialized safe zone perimeter and round tracking');
+
+    // Return to lobby and verify King of the Vantage elevated zone beacon
+    await emitAck(c3, 'room:returnLobby');
+    await emitAck(c3, 'room:settings', { gameMode: 'king_of_vantage', scoreLimit: 75 });
+    c4.emit('room:ready', { ready: true });
+    await waitForEvent<RoomSnapshot>(c3, 'room:updated', (r) => r.players.every((p) => p.ready));
+    await emitAck(c3, 'room:start');
+    const vantageWorld = await waitForEvent<WorldSnapshot>(c3, 'game:world', (w) => w.phase === 'countdown', 3000);
+    assert.equal(vantageWorld.modeState.gameMode, 'king_of_vantage');
+    assert(vantageWorld.modeState.vantageZone && vantageWorld.modeState.vantageZone.y > 3);
+    console.log(`✓ King of the Vantage mode activated elevated beacon "${vantageWorld.modeState.vantageZone.label}"`);
+
     c3.disconnect();
     c4.disconnect();
     await new Promise((r) => setTimeout(r, 120));

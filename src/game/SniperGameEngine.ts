@@ -8,6 +8,7 @@ import {
   type GraphicsQuality,
   type HitConfirmEvent,
   type MapId,
+  type ModeWorldState,
   type PlayerInputState,
   type PlayerNetState,
   type ShotBroadcast,
@@ -46,6 +47,11 @@ export interface HudTelemetry {
   kills: number;
   deaths: number;
   headshots: number;
+  score: number;
+  roundWins: number;
+  outsideSafeZone: boolean;
+  inVantageZone: boolean;
+  vantageDistanceMeters: number | null;
   pointerLocked: boolean;
   boltCooldownProgress: number; // 0..1 (1 = ready)
   practiceHits: number;
@@ -158,6 +164,7 @@ export class SniperGameEngine {
   private localRespawnMs = 0;
   private localSpawnProtected = false;
   private localAmmo: number = SNIPER_CONFIG.magazineSize;
+  private localMaxAmmo: number = SNIPER_CONFIG.magazineSize;
   private localReloading = false;
   private localReloadStart = 0;
   private localReloadProgress = 0;
@@ -165,11 +172,14 @@ export class SniperGameEngine {
   private localKills = 0;
   private localDeaths = 0;
   private localHeadshots = 0;
+  private localScore = 0;
+  private localRoundWins = 0;
   private localStridePhase = 0;
   private footstepAccum = 0;
   private practiceHits = 0;
   private practiceHeadshots = 0;
   private matchPhase: 'lobby' | 'countdown' | 'playing' | 'ended' = 'playing';
+  private latestModeState: ModeWorldState | null = null;
 
   // Scoping, Stance & Camera feel
   private aiming = false;
@@ -210,6 +220,15 @@ export class SniperGameEngine {
   private particles: ActiveParticle[] = [];
   private tracerGeo: THREE.CylinderGeometry;
   private particleGeo: THREE.BoxGeometry;
+
+  // Mode 3D Objective Visuals (Elimination Safe Zone + King of the Vantage Beacon)
+  private safeZoneGroup: THREE.Group;
+  private safeZoneWall: THREE.Mesh;
+  private safeZoneRing: THREE.Mesh;
+  private safeZoneCurrentRadius = 66;
+  private vantageGroup: THREE.Group;
+  private vantageRing: THREE.Mesh;
+  private vantageBeam: THREE.Mesh;
 
   constructor(
     container: HTMLElement,
@@ -291,6 +310,58 @@ export class SniperGameEngine {
     this.tracerGeo.rotateX(Math.PI / 2);
     this.particleGeo = new THREE.BoxGeometry(0.09, 0.09, 0.09);
 
+    // 5b. Mode Objective 3D Visuals (hidden until Elimination / King of the Vantage active)
+    this.safeZoneGroup = new THREE.Group();
+    this.safeZoneGroup.visible = false;
+    const szWallGeo = new THREE.CylinderGeometry(1, 1, 38, 48, 1, true);
+    const szWallMat = new THREE.MeshBasicMaterial({
+      color: 0xf43f5e,
+      transparent: true,
+      opacity: 0.14,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.safeZoneWall = new THREE.Mesh(szWallGeo, szWallMat);
+    this.safeZoneWall.position.y = 18;
+    const szRingGeo = new THREE.RingGeometry(0.985, 1.0, 64);
+    szRingGeo.rotateX(-Math.PI / 2);
+    const szRingMat = new THREE.MeshBasicMaterial({
+      color: 0xfb7185,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.safeZoneRing = new THREE.Mesh(szRingGeo, szRingMat);
+    this.safeZoneRing.position.y = 0.25;
+    this.safeZoneGroup.add(this.safeZoneWall, this.safeZoneRing);
+    this.scene.add(this.safeZoneGroup);
+
+    this.vantageGroup = new THREE.Group();
+    this.vantageGroup.visible = false;
+    const vRingGeo = new THREE.RingGeometry(0.87, 1.0, 48);
+    vRingGeo.rotateX(-Math.PI / 2);
+    const vRingMat = new THREE.MeshBasicMaterial({
+      color: 0xe5a024,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.vantageRing = new THREE.Mesh(vRingGeo, vRingMat);
+    const vBeamGeo = new THREE.CylinderGeometry(0.22, 0.58, 42, 16, 1, true);
+    const vBeamMat = new THREE.MeshBasicMaterial({
+      color: 0xe5a024,
+      transparent: true,
+      opacity: 0.2,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.vantageBeam = new THREE.Mesh(vBeamGeo, vBeamMat);
+    this.vantageBeam.position.y = 21;
+    this.vantageGroup.add(this.vantageRing, this.vantageBeam);
+    this.scene.add(this.vantageGroup);
+
     // 6. Build default arena
     this.loadMap('outpost_ridge');
     if (!this.isSoftwareGl) {
@@ -364,9 +435,12 @@ export class SniperGameEngine {
     if (options?.localName) this.localName = options.localName;
     if (options?.localColor) this.localColor = options.localColor;
 
-    // Clear previous remote players when leaving multiplayer
+    // Clear previous remote players & mode visuals when leaving multiplayer
     if (mode !== 'multiplayer') {
       this.clearRemoteVisuals();
+      this.latestModeState = null;
+      this.safeZoneGroup.visible = false;
+      this.vantageGroup.visible = false;
     }
 
     if (mode === 'menu') {
@@ -395,10 +469,13 @@ export class SniperGameEngine {
       this.localHp = 100;
       this.localAlive = true;
       this.localAmmo = SNIPER_CONFIG.magazineSize;
+      this.localMaxAmmo = SNIPER_CONFIG.magazineSize;
       this.localReloading = false;
       this.localKills = 0;
       this.localDeaths = 0;
       this.localHeadshots = 0;
+      this.localScore = 0;
+      this.localRoundWins = 0;
       this.practiceHits = 0;
       this.practiceHeadshots = 0;
       this.spawnPracticeTargets();
@@ -558,7 +635,7 @@ export class SniperGameEngine {
 
   public triggerReload(): void {
     if (this.mode === 'menu' || this.paused || !this.localAlive) return;
-    if (this.localReloading || this.localAmmo >= SNIPER_CONFIG.magazineSize) return;
+    if (this.localReloading || this.localAmmo >= this.localMaxAmmo) return;
     this.localReloading = true;
     this.localReloadStart = performance.now();
     this.localReloadProgress = 0;
@@ -577,6 +654,7 @@ export class SniperGameEngine {
   public applyWorldSnapshot(snapshot: WorldSnapshot): void {
     if (this.mode !== 'multiplayer') return;
     this.matchPhase = snapshot.phase;
+    this.latestModeState = snapshot.modeState ?? null;
 
     const seenIds = new Set<string>();
 
@@ -590,11 +668,14 @@ export class SniperGameEngine {
         this.localRespawnMs = ps.respawnRemainingMs;
         this.localSpawnProtected = ps.spawnProtected;
         this.localAmmo = ps.ammo;
+        this.localMaxAmmo = ps.maxAmmo || SNIPER_CONFIG.magazineSize;
         this.localReloading = ps.reloading;
         this.localReloadProgress = ps.reloadProgress;
         this.localKills = ps.kills;
         this.localDeaths = ps.deaths;
         this.localHeadshots = ps.headshots;
+        this.localScore = ps.score ?? ps.kills;
+        this.localRoundWins = ps.roundWins ?? 0;
 
         if (!ps.alive) {
           this.aiming = false;
@@ -737,6 +818,14 @@ export class SniperGameEngine {
     }
     this.tracerGeo.dispose();
     this.particleGeo.dispose();
+    this.safeZoneWall.geometry.dispose();
+    (this.safeZoneWall.material as THREE.Material).dispose();
+    this.safeZoneRing.geometry.dispose();
+    (this.safeZoneRing.material as THREE.Material).dispose();
+    this.vantageRing.geometry.dispose();
+    (this.vantageRing.material as THREE.Material).dispose();
+    this.vantageBeam.geometry.dispose();
+    (this.vantageBeam.material as THREE.Material).dispose();
     this.materials.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.container) {
@@ -1125,6 +1214,48 @@ export class SniperGameEngine {
       return;
     }
 
+    // 2b. Animate 3D Mode Objective Visuals (Elimination Safe Zone + Vantage Beacon)
+    if (this.mode === 'multiplayer' && this.latestModeState) {
+      const sz = this.latestModeState.safeZone;
+      if (sz) {
+        this.safeZoneGroup.visible = true;
+        this.safeZoneCurrentRadius = THREE.MathUtils.damp(this.safeZoneCurrentRadius, sz.radius, 8, dt);
+        this.safeZoneGroup.position.set(sz.x, 0, sz.z);
+        this.safeZoneWall.scale.set(this.safeZoneCurrentRadius, 1, this.safeZoneCurrentRadius);
+        this.safeZoneRing.scale.set(this.safeZoneCurrentRadius, this.safeZoneCurrentRadius, 1);
+        const wallMat = this.safeZoneWall.material as THREE.MeshBasicMaterial;
+        wallMat.opacity = sz.shrinking ? 0.14 + Math.sin(this.elapsedSec * 5) * 0.035 : 0.08;
+      } else {
+        this.safeZoneGroup.visible = false;
+      }
+
+      const vz = this.latestModeState.vantageZone;
+      if (vz) {
+        this.vantageGroup.visible = true;
+        this.vantageGroup.position.set(vz.x, vz.y + 0.08, vz.z);
+        this.vantageRing.scale.set(vz.radius, vz.radius, 1);
+        const pulse = 0.65 + Math.sin(this.elapsedSec * 4.5) * 0.18;
+        const ringMat = this.vantageRing.material as THREE.MeshBasicMaterial;
+        const beamMat = this.vantageBeam.material as THREE.MeshBasicMaterial;
+        const colorHex = vz.contested
+          ? 0xf59e0b
+          : vz.holderId === this.localId
+            ? 0x34d399
+            : vz.holderId
+              ? 0xf43f5e
+              : 0xe5a024;
+        ringMat.color.setHex(colorHex);
+        beamMat.color.setHex(colorHex);
+        ringMat.opacity = vz.contested ? pulse : 0.78;
+        beamMat.opacity = vz.contested ? 0.28 * pulse : 0.18;
+      } else {
+        this.vantageGroup.visible = false;
+      }
+    } else {
+      this.safeZoneGroup.visible = false;
+      this.vantageGroup.visible = false;
+    }
+
     // 3. Practice Range target animation & respawn
     if (this.mode === 'practice') {
       for (const t of this.practiceTargets) {
@@ -1505,13 +1636,34 @@ export class SniperGameEngine {
     const boltElapsed = performance.now() - this.localLastShotAt;
     const boltReady = Math.max(0, Math.min(1, boltElapsed / SNIPER_CONFIG.fireCooldownMs));
 
+    const sz = this.latestModeState?.safeZone;
+    const outsideSafeZone = Boolean(
+      this.mode === 'multiplayer' &&
+        this.localAlive &&
+        sz &&
+        Math.hypot(this.localBody.x - sz.x, this.localBody.z - sz.z) > sz.radius,
+    );
+
+    const vz = this.latestModeState?.vantageZone;
+    const vantageDist =
+      this.mode === 'multiplayer' && vz
+        ? Math.round(Math.hypot(this.localBody.x - vz.x, this.localBody.z - vz.z))
+        : null;
+    const inVantageZone = Boolean(
+      this.mode === 'multiplayer' &&
+        this.localAlive &&
+        vz &&
+        Math.hypot(this.localBody.x - vz.x, this.localBody.z - vz.z) <= vz.radius &&
+        this.localBody.y >= vz.y - 1.1,
+    );
+
     this.callbacks.onHudUpdate({
       hp: this.localHp,
       alive: this.localAlive,
       respawnRemainingMs: this.localRespawnMs,
       spawnProtected: this.localSpawnProtected,
       ammo: this.localAmmo,
-      maxAmmo: SNIPER_CONFIG.magazineSize,
+      maxAmmo: this.localMaxAmmo,
       reloading: this.localReloading,
       reloadProgress: this.localReloadProgress,
       aiming: this.aiming,
@@ -1523,6 +1675,11 @@ export class SniperGameEngine {
       kills: this.localKills,
       deaths: this.localDeaths,
       headshots: this.localHeadshots,
+      score: this.localScore,
+      roundWins: this.localRoundWins,
+      outsideSafeZone,
+      inVantageZone,
+      vantageDistanceMeters: vantageDist,
       pointerLocked: this.pointerLocked,
       boltCooldownProgress: boltReady,
       practiceHits: this.practiceHits,

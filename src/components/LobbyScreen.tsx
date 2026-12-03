@@ -1,7 +1,15 @@
 import React, { useState } from 'react';
 import { Check, Copy, Crown, Link2, LogOut, Play, Settings2, UserMinus } from 'lucide-react';
 import { MAP_LIST } from '../shared/maps.ts';
-import { ROOM_LIMITS, type MapId, type RoomSettings, type RoomSnapshot } from '../shared/types.ts';
+import {
+  GAME_MODES,
+  GAME_MODE_LIST,
+  ROOM_LIMITS,
+  type GameMode,
+  type MapId,
+  type RoomSettings,
+  type RoomSnapshot,
+} from '../shared/types.ts';
 
 interface LobbyScreenProps {
   room: RoomSnapshot;
@@ -25,11 +33,35 @@ const DURATIONS = [
 const BODY_DAMAGES = [45, 55, 65, 75];
 const HEAD_DAMAGES = [100, 120, 150];
 const RESPAWN_DELAYS = [2, 3, 5];
-const SCORE_LIMITS = [
-  { label: 'Timer Only', value: 0 },
-  { label: '15 Kills', value: 15 },
-  { label: '25 Kills', value: 25 },
-];
+
+function getScoreLimitsForMode(mode: GameMode): { label: string; value: number }[] {
+  switch (mode) {
+    case 'elimination':
+      return [
+        { label: '3 Rounds', value: 3 },
+        { label: '5 Rounds', value: 5 },
+        { label: '7 Rounds', value: 7 },
+      ];
+    case 'king_of_vantage':
+      return [
+        { label: '50 Pts', value: 50 },
+        { label: '75 Pts', value: 75 },
+        { label: '120 Pts', value: 120 },
+      ];
+    case 'one_in_chamber':
+      return [
+        { label: '8 Kills', value: 8 },
+        { label: '12 Kills', value: 12 },
+        { label: '20 Kills', value: 20 },
+      ];
+    default:
+      return [
+        { label: 'Timer Only', value: 0 },
+        { label: '15 Kills', value: 15 },
+        { label: '25 Kills', value: 25 },
+      ];
+  }
+}
 
 export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   room,
@@ -265,6 +297,41 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               </span>
             </div>
 
+            {/* Sniper Game Mode Selection */}
+            <div>
+              <div className="text-xs font-medium text-slate-300 mb-2">Sniper Game Mode</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {GAME_MODE_LIST.map((gm) => {
+                  const selected = room.settings.gameMode === gm.id;
+                  return (
+                    <button
+                      key={gm.id}
+                      type="button"
+                      disabled={!isHost}
+                      onClick={() =>
+                        onUpdateSettings({
+                          gameMode: gm.id,
+                          scoreLimit: gm.defaultScoreLimit,
+                          durationSeconds: gm.defaultDurationSeconds,
+                        })
+                      }
+                      className={`p-2.5 rounded-lg border text-left transition-colors ${
+                        selected
+                          ? 'bg-[#1C2636] border-[#E5A024] text-white'
+                          : 'bg-[#131924] border-white/10 text-slate-300 hover:border-white/25'
+                      } ${isHost ? 'cursor-pointer' : 'cursor-default opacity-90'}`}
+                    >
+                      <div className="font-display text-xs font-bold tracking-wide">{gm.name}</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">{gm.tagline}</div>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-2 leading-relaxed">
+                {GAME_MODES[room.settings.gameMode]?.description}
+              </p>
+            </div>
+
             {/* Arena Selection */}
             <div>
               <div className="text-xs font-medium text-slate-300 mb-2">Arena Map</div>
@@ -382,9 +449,15 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               </div>
 
               <div>
-                <div className="text-xs font-medium text-slate-300 mb-2">Elimination Target</div>
+                <div className="text-xs font-medium text-slate-300 mb-2">
+                  {room.settings.gameMode === 'elimination'
+                    ? 'Round Win Target'
+                    : room.settings.gameMode === 'king_of_vantage'
+                      ? 'Vantage Score Target'
+                      : 'Elimination Target'}
+                </div>
                 <div className="grid grid-cols-3 gap-1.5">
-                  {SCORE_LIMITS.map((opt) => (
+                  {getScoreLimitsForMode(room.settings.gameMode).map((opt) => (
                     <button
                       key={opt.value}
                       type="button"

@@ -1,11 +1,13 @@
 import React from 'react';
 import { Crosshair, Shield } from 'lucide-react';
 import type { HudTelemetry } from '../game/SniperGameEngine.ts';
-import type {
-  HitConfirmEvent,
-  KillFeedEntry,
-  PlayerNetState,
-  RoomPhase,
+import {
+  GAME_MODES,
+  type HitConfirmEvent,
+  type KillFeedEntry,
+  type ModeWorldState,
+  type PlayerNetState,
+  type RoomPhase,
 } from '../shared/types.ts';
 
 interface GameHudProps {
@@ -15,6 +17,7 @@ interface GameHudProps {
   countdownSeconds: number;
   timeRemainingSeconds: number;
   hud: HudTelemetry;
+  modeState: ModeWorldState | null;
   players: PlayerNetState[];
   localPlayerId: string;
   killFeed: KillFeedEntry[];
@@ -42,6 +45,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   countdownSeconds,
   timeRemainingSeconds,
   hud,
+  modeState,
   players,
   localPlayerId,
   killFeed,
@@ -56,8 +60,14 @@ export const GameHud: React.FC<GameHudProps> = ({
 }) => {
   const zoomLabel = hud.zoomLevel === 1 ? '2X' : hud.zoomLevel === 2 ? '4X' : hud.zoomLevel === 3 ? '8X' : '1X';
   const spreadPx = Math.round(10 + hud.crosshairSpread * 18);
+  const activeMode = modeState?.gameMode ?? 'ffa';
+  const modeInfo = GAME_MODES[activeMode];
+  const usesCustomScore = activeMode === 'elimination' || activeMode === 'king_of_vantage';
 
   const sortedPlayers = [...players].sort((a, b) => {
+    const scoreA = a.score ?? a.kills;
+    const scoreB = b.score ?? b.kills;
+    if (scoreB !== scoreA) return scoreB - scoreA;
     if (b.kills !== a.kills) return b.kills - a.kills;
     return a.deaths - b.deaths;
   });
@@ -243,46 +253,104 @@ export const GameHud: React.FC<GameHudProps> = ({
         />
       )}
 
-      {/* 4. Top-Center Match Timer & Score Cluster */}
-      <div className="fixed top-4 left-1/2 -translate-x-1/2 flex items-center gap-4 px-5 py-2 rounded-lg bg-[#0A0E15]/88 border border-white/10">
-        {mode === 'multiplayer' ? (
-          <>
-            <div className="text-right">
-              <div className="text-[10px] text-slate-400 uppercase tracking-wider">Kills</div>
-              <div className="font-mono-tabular text-base font-bold text-[#E5A024] leading-tight">
-                {hud.kills}
+      {/* 4. Top-Center Match Timer & Mode Score Cluster */}
+      <div className="fixed top-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5">
+        <div className="flex items-center gap-4 px-5 py-2 rounded-lg bg-[#0A0E15]/88 border border-white/10">
+          {mode === 'multiplayer' ? (
+            <>
+              <div className="text-right">
+                <div className="text-[10px] text-slate-400 uppercase tracking-wider">
+                  {modeInfo.scoreLabel}
+                </div>
+                <div className="font-mono-tabular text-base font-bold text-[#E5A024] leading-tight">
+                  {usesCustomScore ? hud.score : hud.kills}
+                </div>
               </div>
+              <div className="h-7 w-px bg-white/10" />
+              <div className="text-center min-w-[82px]">
+                <div className="font-mono-tabular text-xl font-bold text-slate-50 leading-none">
+                  {formatTimer(timeRemainingSeconds)}
+                </div>
+                <div className="text-[10px] text-slate-400 font-mono-tabular mt-0.5">
+                  {modeInfo.shortName} · {roomCode}
+                </div>
+              </div>
+              <div className="h-7 w-px bg-white/10" />
+              <div className="text-left">
+                <div className="text-[10px] text-slate-400 uppercase tracking-wider">
+                  {usesCustomScore ? 'Kills' : 'Deaths'}
+                </div>
+                <div className="font-mono-tabular text-base font-bold text-slate-200 leading-tight">
+                  {usesCustomScore ? hud.kills : hud.deaths}
+                </div>
+              </div>
+            </>
+          ) : (
+            <div className="flex items-center gap-4 text-xs">
+              <span className="font-display font-semibold text-[#E5A024] tracking-wider">
+                SOLO FIRING RANGE
+              </span>
+              <span className="text-slate-500">·</span>
+              <span className="font-mono-tabular text-slate-200">
+                Hits {hud.practiceHits}
+              </span>
+              <span className="text-slate-500">·</span>
+              <span className="font-mono-tabular text-red-400">
+                Headshots {hud.practiceHeadshots}
+              </span>
             </div>
-            <div className="h-7 w-px bg-white/10" />
-            <div className="text-center min-w-[74px]">
-              <div className="font-mono-tabular text-xl font-bold text-slate-50 leading-none">
-                {formatTimer(timeRemainingSeconds)}
-              </div>
-              <div className="text-[10px] text-slate-400 font-mono-tabular mt-0.5">
-                {roomCode}
-              </div>
-            </div>
-            <div className="h-7 w-px bg-white/10" />
-            <div className="text-left">
-              <div className="text-[10px] text-slate-400 uppercase tracking-wider">Deaths</div>
-              <div className="font-mono-tabular text-base font-bold text-slate-200 leading-tight">
-                {hud.deaths}
-              </div>
-            </div>
-          </>
-        ) : (
-          <div className="flex items-center gap-4 text-xs">
-            <span className="font-display font-semibold text-[#E5A024] tracking-wider">
-              SOLO FIRING RANGE
+          )}
+        </div>
+
+        {/* Mode Objective Status Strip */}
+        {mode === 'multiplayer' && phase === 'playing' && modeState && activeMode === 'elimination' && (
+          <div className="px-3.5 py-1 rounded-md bg-[#0A0E15]/88 border border-white/10 flex items-center gap-3 text-[11px] font-mono-tabular">
+            <span className="text-[#E5A024] font-semibold">
+              RD {modeState.roundNumber} (First to {modeState.roundWinsTarget})
             </span>
             <span className="text-slate-500">·</span>
-            <span className="font-mono-tabular text-slate-200">
-              Hits {hud.practiceHits}
-            </span>
-            <span className="text-slate-500">·</span>
-            <span className="font-mono-tabular text-red-400">
-              Headshots {hud.practiceHeadshots}
-            </span>
+            <span className="text-slate-200">{modeState.aliveCount} Alive</span>
+            {modeState.safeZone && (
+              <>
+                <span className="text-slate-500">·</span>
+                <span className={modeState.safeZone.shrinking ? 'text-red-400 font-semibold' : 'text-slate-300'}>
+                  Zone {Math.round(modeState.safeZone.radius)}m{modeState.safeZone.shrinking ? ' ↓' : ''}
+                </span>
+              </>
+            )}
+          </div>
+        )}
+
+        {mode === 'multiplayer' && phase === 'playing' && modeState?.vantageZone && activeMode === 'king_of_vantage' && (
+          <div className="px-3.5 py-1 rounded-md bg-[#0A0E15]/88 border border-white/10 flex items-center gap-2.5 text-[11px] font-mono-tabular">
+            <span className="text-[#E5A024] font-semibold">{modeState.vantageZone.label}</span>
+            {hud.vantageDistanceMeters !== null && (
+              <span className="text-slate-400">{hud.vantageDistanceMeters}m</span>
+            )}
+            <span className="text-slate-600">·</span>
+            {modeState.vantageZone.contested ? (
+              <span className="text-amber-300 font-semibold">CONTESTED</span>
+            ) : modeState.vantageZone.holderId === localPlayerId ? (
+              <span className="text-emerald-400 font-semibold">HOLDING (+1/s · 2x KILL)</span>
+            ) : modeState.vantageZone.holderName ? (
+              <span className="text-red-400 font-semibold">HELD: {modeState.vantageZone.holderName}</span>
+            ) : (
+              <span className="text-slate-300">UNCLAIMED</span>
+            )}
+            <span className="text-slate-600">·</span>
+            <span className="text-slate-400">{modeState.vantageZone.rotatesInSeconds}s</span>
+          </div>
+        )}
+
+        {mode === 'multiplayer' && phase === 'playing' && activeMode === 'one_in_chamber' && (
+          <div className="px-3.5 py-1 rounded-md bg-[#0A0E15]/88 border border-[#E5A024]/30 text-[11px] font-mono-tabular text-[#E5A024]">
+            {hud.ammo > 0 ? '1-SHOT LETHAL · KILL REFUNDS ROUND' : 'RECOVERING CHAMBER ROUND...'}
+          </div>
+        )}
+
+        {mode === 'multiplayer' && hud.outsideSafeZone && (
+          <div className="px-4 py-1.5 rounded-md bg-red-950/92 border border-red-400/70 text-xs font-display font-bold tracking-wider text-red-200">
+            OUTSIDE SAFE ZONE — MOVE INWARD (-8 HP/s)
           </div>
         )}
       </div>
@@ -423,28 +491,56 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* 9. Eliminated / Respawn Countdown Overlay */}
-      {mode === 'multiplayer' && !hud.alive && phase === 'playing' && (
+      {/* 8b. Elimination Round Complete Intermission Banner */}
+      {mode === 'multiplayer' && phase === 'playing' && modeState && modeState.roundIntermissionMs > 0 && (
         <div className="fixed inset-0 flex items-center justify-center">
-          <div className="px-8 py-6 rounded-xl bg-[#0A0E15]/92 border border-red-500/40 text-center max-w-sm">
-            <div className="font-display text-sm font-bold tracking-[0.2em] text-red-400">
-              ELIMINATED
+          <div className="px-9 py-6 rounded-xl bg-[#0A0E15]/94 border border-[#E5A024]/55 text-center max-w-sm">
+            <div className="text-xs font-display tracking-[0.22em] text-[#E5A024]">
+              ROUND {modeState.roundNumber} COMPLETE
             </div>
-            {lastKillerName && (
-              <p className="mt-1.5 text-sm text-slate-200">
-                Taken out by <span className="font-semibold text-white">{lastKillerName}</span>
-                {lastKillerHeadshot ? ' (Headshot)' : ''}
-              </p>
-            )}
-            <div className="mt-3 font-mono-tabular text-xs text-slate-400">
-              Respawning in{' '}
-              <span className="text-white font-semibold text-base">
-                {(Math.max(0, hud.respawnRemainingMs) / 1000).toFixed(1)}s
-              </span>
+            <div className="font-display text-2xl font-bold text-white mt-1">
+              {modeState.lastRoundWinnerName === 'Draw Round'
+                ? 'Draw Round'
+                : `${modeState.lastRoundWinnerName} Survives`}
+            </div>
+            <div className="mt-2 font-mono-tabular text-xs text-slate-400">
+              Next round in {(modeState.roundIntermissionMs / 1000).toFixed(1)}s
             </div>
           </div>
         </div>
       )}
+
+      {/* 9. Eliminated / Respawn Countdown Overlay */}
+      {mode === 'multiplayer' &&
+        !hud.alive &&
+        phase === 'playing' &&
+        !(modeState && modeState.roundIntermissionMs > 0) && (
+          <div className="fixed inset-0 flex items-center justify-center">
+            <div className="px-8 py-6 rounded-xl bg-[#0A0E15]/92 border border-red-500/40 text-center max-w-sm">
+              <div className="font-display text-sm font-bold tracking-[0.2em] text-red-400">
+                ELIMINATED
+              </div>
+              {lastKillerName && (
+                <p className="mt-1.5 text-sm text-slate-200">
+                  Taken out by <span className="font-semibold text-white">{lastKillerName}</span>
+                  {lastKillerHeadshot ? ' (Headshot)' : ''}
+                </p>
+              )}
+              <div className="mt-3 font-mono-tabular text-xs text-slate-400">
+                {activeMode === 'elimination' ? (
+                  <span>Waiting for next round ({modeState?.aliveCount ?? 0} remaining)</span>
+                ) : (
+                  <>
+                    Respawning in{' '}
+                    <span className="text-white font-semibold text-base">
+                      {(Math.max(0, hud.respawnRemainingMs) / 1000).toFixed(1)}s
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
       {/* 10. Desktop Pointer-Lock Prompt */}
       {!isMobileMode && !hud.pointerLocked && hud.alive && phase !== 'ended' && (
@@ -465,7 +561,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           <div className="w-full max-w-2xl rounded-xl bg-[#0B0F17]/95 border border-white/12 shadow-2xl overflow-hidden">
             <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between">
               <div className="font-display text-sm font-bold tracking-wider text-slate-100">
-                LIVE SCOREBOARD
+                LIVE SCOREBOARD · {modeInfo.name.toUpperCase()}
               </div>
               <div className="font-mono-tabular text-xs text-slate-400">
                 Room {roomCode} · {formatTimer(timeRemainingSeconds)} remaining
@@ -476,6 +572,9 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <tr className="border-b border-white/8 text-slate-400">
                   <th className="py-2.5 px-4 font-medium">#</th>
                   <th className="py-2.5 px-4 font-medium">Operator</th>
+                  {usesCustomScore && (
+                    <th className="py-2.5 px-4 font-medium text-right">{modeInfo.scoreLabel}</th>
+                  )}
                   <th className="py-2.5 px-4 font-medium text-right">Kills</th>
                   <th className="py-2.5 px-4 font-medium text-right">Deaths</th>
                   <th className="py-2.5 px-4 font-medium text-right">Headshots</th>
@@ -494,7 +593,16 @@ export const GameHud: React.FC<GameHudProps> = ({
                         <span>{p.name}</span>
                         {!p.alive && <span className="text-[10px] text-red-400">Eliminated</span>}
                       </td>
-                      <td className="py-2.5 px-4 text-right font-bold text-[#E5A024]">{p.kills}</td>
+                      {usesCustomScore && (
+                        <td className="py-2.5 px-4 text-right font-bold text-[#E5A024]">{p.score ?? 0}</td>
+                      )}
+                      <td
+                        className={`py-2.5 px-4 text-right ${
+                          usesCustomScore ? 'text-slate-200' : 'font-bold text-[#E5A024]'
+                        }`}
+                      >
+                        {p.kills}
+                      </td>
                       <td className="py-2.5 px-4 text-right text-slate-300">{p.deaths}</td>
                       <td className="py-2.5 px-4 text-right text-slate-300">{p.headshots}</td>
                       <td className="py-2.5 px-4 text-right text-slate-200">{kd}</td>

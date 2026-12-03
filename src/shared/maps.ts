@@ -57,6 +57,14 @@ export interface SpawnPoint {
   label: string;
 }
 
+export interface VantageZonePoint {
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  label: string;
+}
+
 export interface MapDefinition {
   id: MapId;
   name: string;
@@ -82,6 +90,7 @@ export interface MapDefinition {
   trees: MapTree[];
   rocks: MapRockProp[];
   spawns: SpawnPoint[];
+  vantageZones: VantageZonePoint[];
   menuCameraOrbit: {
     center: Vec3;
     radius: number;
@@ -682,6 +691,13 @@ function buildAlpineRidge(): MapDefinition {
     trees,
     rocks,
     spawns,
+    vantageZones: [
+      { x: 0, y: 6.2, z: 0, radius: 6.2, label: 'Central Comms Tower' },
+      { x: 0, y: 3.8, z: -42, radius: 6.2, label: 'North Radar Bunker' },
+      { x: 0, y: 3.8, z: 42, radius: 6.2, label: 'South Radar Bunker' },
+      { x: -34, y: 5.0, z: -32, radius: 6.5, label: 'NW Outpost Roof' },
+      { x: 34, y: 5.0, z: 32, radius: 6.5, label: 'SE Outpost Roof' },
+    ],
     menuCameraOrbit: {
       center: { x: 0, y: 5, z: 0 },
       radius: 44,
@@ -899,6 +915,13 @@ function buildMesaFoundry(): MapDefinition {
     trees,
     rocks,
     spawns,
+    vantageZones: [
+      { x: 0, y: 6.0, z: 0, radius: 6.8, label: 'Central Skybridge' },
+      { x: 0, y: 4.8, z: -36, radius: 6.8, label: 'North Foundry Roof' },
+      { x: 0, y: 4.8, z: 36, radius: 6.8, label: 'South Foundry Roof' },
+      { x: -15, y: 6.0, z: 0, radius: 5.6, label: 'West Silo Deck' },
+      { x: 15, y: 6.0, z: 0, radius: 5.6, label: 'East Silo Deck' },
+    ],
     menuCameraOrbit: {
       center: { x: 0, y: 6, z: 0 },
       radius: 46,

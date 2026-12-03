@@ -1,10 +1,73 @@
 export type MapId = 'outpost_ridge' | 'canyon_foundry';
 
+export type GameMode = 'ffa' | 'elimination' | 'one_in_chamber' | 'king_of_vantage';
+
 export type RoomPhase = 'lobby' | 'countdown' | 'playing' | 'ended';
 
 export type GraphicsQuality = 'low' | 'medium' | 'high';
 
 export type ZoomLevel = 0 | 1 | 2 | 3; // 0: hip, 1: 2x, 2: 4x, 3: 8x
+
+export interface GameModeInfo {
+  id: GameMode;
+  name: string;
+  shortName: string;
+  tagline: string;
+  description: string;
+  scoreLabel: string;
+  defaultScoreLimit: number;
+  defaultDurationSeconds: number;
+}
+
+export const GAME_MODES: Record<GameMode, GameModeInfo> = {
+  ffa: {
+    id: 'ffa',
+    name: 'Free-For-All',
+    shortName: 'FFA',
+    tagline: 'Classic Sniper Deathmatch',
+    description: 'Standard 5-round rifle with respawns. Most eliminations before timer expiry wins.',
+    scoreLabel: 'Kills',
+    defaultScoreLimit: 0,
+    defaultDurationSeconds: 300,
+  },
+  one_in_chamber: {
+    id: 'one_in_chamber',
+    name: 'One in the Chamber',
+    shortName: '1-CHAMBER',
+    tagline: '1 Bullet · Instant Kill',
+    description: 'Every shot is lethal. Start with 1 chambered round—kills refund ammo instantly, misses trigger a 4.5s recharge.',
+    scoreLabel: 'Kills',
+    defaultScoreLimit: 12,
+    defaultDurationSeconds: 240,
+  },
+  elimination: {
+    id: 'elimination',
+    name: 'Elimination Rounds',
+    shortName: 'ELIMINATION',
+    tagline: 'Last Sniper Standing · Shrinking Zone',
+    description: 'No mid-round respawns. A shrinking storm perimeter forces campers inward. First to win target rounds takes the match.',
+    scoreLabel: 'Rounds',
+    defaultScoreLimit: 3,
+    defaultDurationSeconds: 360,
+  },
+  king_of_vantage: {
+    id: 'king_of_vantage',
+    name: 'King of the Vantage',
+    shortName: 'VANTAGE',
+    tagline: 'Hold Rotating High Ground',
+    description: 'Control the rotating rooftop beacon for +1 pt/sec and 2x bonus points on vantage eliminations.',
+    scoreLabel: 'Pts',
+    defaultScoreLimit: 75,
+    defaultDurationSeconds: 300,
+  },
+};
+
+export const GAME_MODE_LIST: GameModeInfo[] = [
+  GAME_MODES.ffa,
+  GAME_MODES.one_in_chamber,
+  GAME_MODES.elimination,
+  GAME_MODES.king_of_vantage,
+];
 
 export interface Vec3 {
   x: number;
@@ -14,16 +77,18 @@ export interface Vec3 {
 
 export interface RoomSettings {
   mapId: MapId;
+  gameMode: GameMode;
   durationSeconds: number;
   bodyDamage: number;
   headshotDamage: number;
   respawnDelaySeconds: number;
   allowMidMatchJoin: boolean;
-  scoreLimit: number; // 0 = time-based only
+  scoreLimit: number; // 0 = time-based only (for elimination, defaults to 3 round wins)
 }
 
 export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   mapId: 'outpost_ridge',
+  gameMode: 'ffa',
   durationSeconds: 300, // 5 minutes default
   bodyDamage: 55,
   headshotDamage: 100,
@@ -131,9 +196,12 @@ export interface PlayerNetState {
   reloading: boolean;
   reloadProgress: number; // 0..1
   ammo: number;
+  maxAmmo: number;
   kills: number;
   deaths: number;
   headshots: number;
+  score: number; // Mode-specific score (kills in FFA/OIC, round wins in Elim, vantage pts in KOV)
+  roundWins: number;
   shotsFired: number;
   shotsHit: number;
   lastProcessedSeq: number;
@@ -143,12 +211,43 @@ export interface PlayerNetState {
   lean: number; // -1..1
 }
 
+export interface SafeZoneState {
+  x: number;
+  z: number;
+  radius: number;
+  shrinking: boolean;
+}
+
+export interface VantageZoneState {
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  label: string;
+  holderId: string | null;
+  holderName: string | null;
+  contested: boolean;
+  rotatesInSeconds: number;
+}
+
+export interface ModeWorldState {
+  gameMode: GameMode;
+  roundNumber: number;
+  roundWinsTarget: number;
+  roundIntermissionMs: number;
+  lastRoundWinnerName: string | null;
+  aliveCount: number;
+  safeZone: SafeZoneState | null;
+  vantageZone: VantageZoneState | null;
+}
+
 export interface WorldSnapshot {
   serverTime: number;
   phase: RoomPhase;
   timeRemainingSeconds: number;
   countdownSeconds: number;
   players: PlayerNetState[];
+  modeState: ModeWorldState;
 }
 
 export interface ShotBroadcast {
@@ -197,6 +296,8 @@ export interface PlayerMatchSummary {
   kills: number;
   deaths: number;
   headshots: number;
+  score: number;
+  roundWins: number;
   shotsFired: number;
   shotsHit: number;
   accuracy: number;
@@ -207,6 +308,7 @@ export interface PlayerMatchSummary {
 export interface MatchEndPayload {
   roomCode: string;
   mapId: MapId;
+  gameMode: GameMode;
   durationPlayedSeconds: number;
   winnerId: string | null;
   winnerName: string;

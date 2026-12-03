@@ -1,7 +1,7 @@
 import React from 'react';
 import { Award, LogOut, RotateCcw, Trophy, Users } from 'lucide-react';
 import { getMapById } from '../shared/maps.ts';
-import type { MatchEndPayload } from '../shared/types.ts';
+import { GAME_MODES, type MatchEndPayload } from '../shared/types.ts';
 
 interface VictoryScreenProps {
   result: MatchEndPayload;
@@ -21,6 +21,8 @@ export const VictoryScreen: React.FC<VictoryScreenProps> = ({
   onLeaveRoom,
 }) => {
   const map = getMapById(result.mapId);
+  const modeInfo = GAME_MODES[result.gameMode ?? 'ffa'];
+  const usesCustomScore = result.gameMode === 'elimination' || result.gameMode === 'king_of_vantage';
   const mins = Math.floor(result.durationPlayedSeconds / 60);
   const secs = result.durationPlayedSeconds % 60;
 
@@ -37,7 +39,7 @@ export const VictoryScreen: React.FC<VictoryScreenProps> = ({
             </div>
             <div>
               <div className="text-xs text-slate-400">
-                Match Complete · {map.name} · {mins}m {secs}s
+                {modeInfo.name} · {map.name} · {mins}m {secs}s
               </div>
               <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-wide text-white mt-0.5">
                 {result.isDraw ? 'Match Drawn' : `${result.winnerName} Wins`}
@@ -57,6 +59,9 @@ export const VictoryScreen: React.FC<VictoryScreenProps> = ({
               <tr className="border-b border-white/10 text-slate-400 text-xs">
                 <th className="py-2.5 px-3 font-medium">Rank</th>
                 <th className="py-2.5 px-3 font-medium">Operator</th>
+                {usesCustomScore && (
+                  <th className="py-2.5 px-3 font-medium text-right">{modeInfo.scoreLabel}</th>
+                )}
                 <th className="py-2.5 px-3 font-medium text-right">Kills</th>
                 <th className="py-2.5 px-3 font-medium text-right">Deaths</th>
                 <th className="py-2.5 px-3 font-medium text-right">Headshots</th>
@@ -92,7 +97,16 @@ export const VictoryScreen: React.FC<VictoryScreenProps> = ({
                         )}
                       </div>
                     </td>
-                    <td className="py-3 px-3 text-right font-bold text-[#E5A024]">{s.kills}</td>
+                    {usesCustomScore && (
+                      <td className="py-3 px-3 text-right font-bold text-[#E5A024]">{s.score ?? 0}</td>
+                    )}
+                    <td
+                      className={`py-3 px-3 text-right ${
+                        usesCustomScore ? 'text-slate-200' : 'font-bold text-[#E5A024]'
+                      }`}
+                    >
+                      {s.kills}
+                    </td>
                     <td className="py-3 px-3 text-right text-slate-300">{s.deaths}</td>
                     <td className="py-3 px-3 text-right text-red-300">{s.headshots}</td>
                     <td className="py-3 px-3 text-right text-slate-200">{s.kdRatio.toFixed(2)}</td>

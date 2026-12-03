@@ -21,6 +21,7 @@ import {
   type KillFeedEntry,
   type MapId,
   type MatchEndPayload,
+  type ModeWorldState,
   type PlayerNetState,
   type RoomSettings,
   type RoomSnapshot,
@@ -47,6 +48,11 @@ const INITIAL_HUD: HudTelemetry = {
   kills: 0,
   deaths: 0,
   headshots: 0,
+  score: 0,
+  roundWins: 0,
+  outsideSafeZone: false,
+  inVantageZone: false,
+  vantageDistanceMeters: null,
   pointerLocked: false,
   boltCooldownProgress: 1,
   practiceHits: 0,
@@ -104,6 +110,7 @@ export default function App() {
   localPlayerIdRef.current = localPlayerId;
 
   const [worldPlayers, setWorldPlayers] = useState<PlayerNetState[]>([]);
+  const [modeState, setModeState] = useState<ModeWorldState | null>(null);
   const [timeRemaining, setTimeRemaining] = useState<number>(300);
   const [countdownSec, setCountdownSec] = useState<number>(0);
   const [hud, setHud] = useState<HudTelemetry>(INITIAL_HUD);
@@ -223,6 +230,7 @@ export default function App() {
         setTimeRemaining(world.timeRemainingSeconds);
         setCountdownSec(world.countdownSeconds);
         setWorldPlayers(world.players);
+        setModeState(world.modeState ?? null);
         engine.applyWorldSnapshot(world);
       },
       onShot: (shot) => {
@@ -371,6 +379,7 @@ export default function App() {
     mpRef.current?.leaveRoom();
     setRoom(null);
     setWorldPlayers([]);
+    setModeState(null);
     setMatchResult(null);
     setPaused(false);
     setScoreboardOpen(false);
@@ -497,6 +506,7 @@ export default function App() {
             countdownSeconds={countdownSec}
             timeRemainingSeconds={timeRemaining}
             hud={hud}
+            modeState={screen === 'playing' ? modeState : null}
             players={worldPlayers}
             localPlayerId={localPlayerId}
             killFeed={killFeed}

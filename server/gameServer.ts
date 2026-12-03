@@ -8,11 +8,13 @@ import {
   ROOM_LIMITS,
   SNIPER_CONFIG,
   type DamageEvent,
+  type GameMode,
   type HitConfirmEvent,
   type KillFeedEntry,
   type LobbyPlayer,
   type MapId,
   type MatchEndPayload,
+  type ModeWorldState,
   type PlayerInputState,
   type PlayerMatchSummary,
   type PlayerNetState,
@@ -56,6 +58,10 @@ interface ServerPlayer {
   kills: number;
   deaths: number;
   headshots: number;
+  score: number;
+  roundWins: number;
+  vantageAccum: number;
+  lastZoneTickAt: number;
   shotsFired: number;
   shotsHit: number;
   lastProcessedSeq: number;
@@ -73,6 +79,20 @@ interface ServerRoom {
   countdownEndsAt: number;
   matchStartedAt: number;
   matchEndsAt: number;
+  // Mode state
+  roundNumber: number;
+  roundStartedAt: number;
+  roundIntermissionEndsAt: number;
+  lastRoundWinnerName: string | null;
+  safeZoneX: number;
+  safeZoneZ: number;
+  safeZoneRadius: number;
+  safeZoneShrinking: boolean;
+  vantageIndex: number;
+  vantageRotatesAt: number;
+  vantageHolderId: string | null;
+  vantageHolderName: string | null;
+  vantageContested: boolean;
 }
 
 interface RateBucket {
@@ -83,6 +103,13 @@ interface RateBucket {
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ROOM_CODE_REGEX = /^[A-Z2-9]{6}$/;
 const ALLOWED_MAPS: ReadonlySet<MapId> = new Set(['outpost_ridge', 'canyon_foundry']);
+const ALLOWED_MODES: ReadonlySet<GameMode> = new Set(['ffa', 'elimination', 'one_in_chamber', 'king_of_vantage']);
+const ONE_IN_CHAMBER_RELOAD_MS = 4500;
+const VANTAGE_ROTATION_MS = 45_000;
+const SAFE_ZONE_START_RADIUS = 66;
+const SAFE_ZONE_MIN_RADIUS = 7;
+const SAFE_ZONE_SHRINK_DELAY_MS = 8000;
+const SAFE_ZONE_SHRINK_RATE_MPS = 1.25;
 
 export function sanitizeNickname(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
   if (typeof raw !== 'string') {
@@ -266,11 +293,36 @@ export class GameServer {
       kills: 0,
       deaths: 0,
       headshots: 0,
+      score: 0,
+      roundWins: 0,
+      vantageAccum: 0,
+      lastZoneTickAt: 0,
       shotsFired: 0,
       shotsHit: 0,
       lastProcessedSeq: 0,
       lastInputAt: Date.now(),
     };
+  }
+
+  private getMaxAmmo(room: ServerRoom): number {
+    return room.settings.gameMode === 'one_in_chamber' ? 1 : SNIPER_CONFIG.magazineSize;
+  }
+
+  private getReloadDurationMs(room: ServerRoom): number {
+    return room.settings.gameMode === 'one_in_chamber' ? ONE_IN_CHAMBER_RELOAD_MS : SNIPER_CONFIG.reloadDurationMs;
+  }
+
+  private getRoundWinsTarget(room: ServerRoom): number {
+    return room.settings.scoreLimit > 0 ? Math.min(10, Math.max(1, room.settings.scoreLimit)) : 3;
+  }
+
+  private isPlayerInVantageZone(room: ServerRoom, p: ServerPlayer): boolean {
+    if (room.settings.gameMode !== 'king_of_vantage' || !p.alive) return false;
+    const map = getMapById(room.settings.mapId);
+    const zone = map.vantageZones[room.vantageIndex % map.vantageZones.length];
+    if (!zone) return false;
+    const horizDist = Math.hypot(p.x - zone.x, p.z - zone.z);
+    return horizDist <= zone.radius && p.y >= zone.y - 1.1;
   }
 
   private serializeRoom(room: ServerRoom): RoomSnapshot {
@@ -308,11 +360,16 @@ export class GameServer {
 
   private serializeWorld(room: ServerRoom): WorldSnapshot {
     const now = Date.now();
+    const maxAmmo = this.getMaxAmmo(room);
+    const reloadDur = this.getReloadDurationMs(room);
     const players: PlayerNetState[] = [];
+    let aliveCount = 0;
+
     for (const p of room.players.values()) {
+      if (p.alive) aliveCount += 1;
       const reloading = p.reloadingUntil > now;
       const reloadProgress = reloading
-        ? Math.max(0, Math.min(1, (now - p.reloadStartedAt) / SNIPER_CONFIG.reloadDurationMs))
+        ? Math.max(0, Math.min(1, (now - p.reloadStartedAt) / reloadDur))
         : 0;
       players.push({
         id: p.id,
@@ -328,16 +385,19 @@ export class GameServer {
         pitch: Math.round(p.pitch * 10000) / 10000,
         hp: p.hp,
         alive: p.alive,
-        respawnRemainingMs: p.alive ? 0 : Math.max(0, p.respawnAt - now),
+        respawnRemainingMs: p.alive || p.respawnAt === 0 ? 0 : Math.max(0, p.respawnAt - now),
         spawnProtected: p.alive && p.spawnProtectedUntil > now,
         aiming: p.aiming,
         zoomLevel: p.zoomLevel,
         reloading,
         reloadProgress,
         ammo: p.ammo,
+        maxAmmo,
         kills: p.kills,
         deaths: p.deaths,
         headshots: p.headshots,
+        score: p.score,
+        roundWins: p.roundWins,
         shotsFired: p.shotsFired,
         shotsHit: p.shotsHit,
         lastProcessedSeq: p.lastProcessedSeq,
@@ -347,6 +407,44 @@ export class GameServer {
         lean: Math.round(p.lean * 100) / 100,
       });
     }
+
+    const map = getMapById(room.settings.mapId);
+    const activeVantage =
+      room.settings.gameMode === 'king_of_vantage' && map.vantageZones.length > 0
+        ? map.vantageZones[room.vantageIndex % map.vantageZones.length]
+        : null;
+
+    const modeState: ModeWorldState = {
+      gameMode: room.settings.gameMode,
+      roundNumber: room.roundNumber,
+      roundWinsTarget: this.getRoundWinsTarget(room),
+      roundIntermissionMs:
+        room.roundIntermissionEndsAt > now ? Math.max(0, room.roundIntermissionEndsAt - now) : 0,
+      lastRoundWinnerName: room.lastRoundWinnerName,
+      aliveCount,
+      safeZone:
+        room.settings.gameMode === 'elimination'
+          ? {
+              x: room.safeZoneX,
+              z: room.safeZoneZ,
+              radius: Math.round(room.safeZoneRadius * 100) / 100,
+              shrinking: room.safeZoneShrinking,
+            }
+          : null,
+      vantageZone: activeVantage
+        ? {
+            x: activeVantage.x,
+            y: activeVantage.y,
+            z: activeVantage.z,
+            radius: activeVantage.radius,
+            label: activeVantage.label,
+            holderId: room.vantageHolderId,
+            holderName: room.vantageHolderName,
+            contested: room.vantageContested,
+            rotatesInSeconds: Math.max(0, Math.ceil((room.vantageRotatesAt - now) / 1000)),
+          }
+        : null,
+    };
 
     return {
       serverTime: now,
@@ -358,6 +456,7 @@ export class GameServer {
       countdownSeconds:
         room.phase === 'countdown' ? Math.max(0, Math.ceil((room.countdownEndsAt - now) / 1000)) : 0,
       players,
+      modeState,
     };
   }
 
@@ -385,9 +484,75 @@ export class GameServer {
     p.alive = true;
     p.respawnAt = 0;
     p.spawnProtectedUntil = now + SNIPER_CONFIG.spawnProtectionMs;
-    p.ammo = SNIPER_CONFIG.magazineSize;
+    p.ammo = this.getMaxAmmo(room);
     p.reloadingUntil = 0;
     p.reloadStartedAt = 0;
+    p.lastZoneTickAt = now;
+  }
+
+  private startEliminationRound(room: ServerRoom, now: number): void {
+    room.roundNumber += 1;
+    room.roundStartedAt = now;
+    room.roundIntermissionEndsAt = 0;
+    room.lastRoundWinnerName = null;
+    room.safeZoneX = 0;
+    room.safeZoneZ = 0;
+    room.safeZoneRadius = SAFE_ZONE_START_RADIUS;
+    room.safeZoneShrinking = false;
+
+    const map = getMapById(room.settings.mapId);
+    const shuffledSpawns = [...map.spawns].sort(() => Math.random() - 0.5);
+    let idx = 0;
+    for (const p of room.players.values()) {
+      const sp = shuffledSpawns[idx % shuffledSpawns.length];
+      idx += 1;
+      p.x = sp.x;
+      p.y = Math.max(sp.y, groundHeightAt(map.id, sp.x, sp.z));
+      p.z = sp.z;
+      p.vx = 0;
+      p.vy = 0;
+      p.vz = 0;
+      p.yaw = sp.yaw;
+      p.pitch = 0;
+      p.grounded = true;
+      p.sprinting = false;
+      p.crouching = false;
+      p.lean = 0;
+      p.aiming = false;
+      p.zoomLevel = 0;
+      p.hp = SNIPER_CONFIG.maxHealth;
+      p.alive = true;
+      p.respawnAt = 0;
+      p.spawnProtectedUntil = now + 1800;
+      p.ammo = this.getMaxAmmo(room);
+      p.reloadingUntil = 0;
+      p.reloadStartedAt = 0;
+      p.lastZoneTickAt = now;
+    }
+  }
+
+  private checkEliminationRoundEnd(room: ServerRoom, now: number): void {
+    if (room.settings.gameMode !== 'elimination' || room.phase !== 'playing') return;
+    if (room.roundIntermissionEndsAt > 0) return;
+
+    const alivePlayers = Array.from(room.players.values()).filter((p) => p.alive);
+    if (alivePlayers.length > 1) return;
+
+    const targetWins = this.getRoundWinsTarget(room);
+    if (alivePlayers.length === 1) {
+      const survivor = alivePlayers[0];
+      survivor.roundWins += 1;
+      survivor.score = survivor.roundWins;
+      room.lastRoundWinnerName = survivor.name;
+      if (survivor.roundWins >= targetWins) {
+        this.finishMatch(room);
+        return;
+      }
+    } else {
+      room.lastRoundWinnerName = 'Draw Round';
+    }
+
+    room.roundIntermissionEndsAt = now + 3200;
   }
 
   private beginMatchCountdown(room: ServerRoom): void {
@@ -395,6 +560,23 @@ export class GameServer {
     room.phase = 'countdown';
     room.countdownEndsAt = now + 3200;
     room.lastActivityAt = now;
+
+    // Initialize mode-specific match state
+    room.roundNumber = 1;
+    room.roundStartedAt = room.countdownEndsAt;
+    room.roundIntermissionEndsAt = 0;
+    room.lastRoundWinnerName = null;
+    room.safeZoneX = 0;
+    room.safeZoneZ = 0;
+    room.safeZoneRadius = SAFE_ZONE_START_RADIUS;
+    room.safeZoneShrinking = false;
+    room.vantageIndex = 0;
+    room.vantageRotatesAt = room.countdownEndsAt + VANTAGE_ROTATION_MS;
+    room.vantageHolderId = null;
+    room.vantageHolderName = null;
+    room.vantageContested = false;
+
+    const maxAmmo = this.getMaxAmmo(room);
 
     // Reset all player match stats and place them at separated spawns
     const map = getMapById(room.settings.mapId);
@@ -421,13 +603,17 @@ export class GameServer {
       p.alive = true;
       p.respawnAt = 0;
       p.spawnProtectedUntil = now + 4500;
-      p.ammo = SNIPER_CONFIG.magazineSize;
+      p.ammo = maxAmmo;
       p.lastShotAt = 0;
       p.reloadingUntil = 0;
       p.reloadStartedAt = 0;
       p.kills = 0;
       p.deaths = 0;
       p.headshots = 0;
+      p.score = 0;
+      p.roundWins = 0;
+      p.vantageAccum = 0;
+      p.lastZoneTickAt = now;
       p.shotsFired = 0;
       p.shotsHit = 0;
       p.lastProcessedSeq = 0;
@@ -444,13 +630,18 @@ export class GameServer {
     room.lastActivityAt = now;
 
     const sorted = Array.from(room.players.values()).sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
       if (b.kills !== a.kills) return b.kills - a.kills;
       if (a.deaths !== b.deaths) return a.deaths - b.deaths;
       return b.headshots - a.headshots;
     });
 
-    const topKills = sorted[0]?.kills ?? 0;
-    const isDraw = sorted.length >= 2 && sorted[0].kills === sorted[1].kills && sorted[0].deaths === sorted[1].deaths;
+    const topScore = sorted[0]?.score ?? 0;
+    const isDraw =
+      sorted.length >= 2 &&
+      sorted[0].score === sorted[1].score &&
+      sorted[0].kills === sorted[1].kills &&
+      sorted[0].deaths === sorted[1].deaths;
     const winner = !isDraw && sorted.length > 0 ? sorted[0] : null;
 
     const standings: PlayerMatchSummary[] = sorted.map((p) => {
@@ -463,17 +654,20 @@ export class GameServer {
         kills: p.kills,
         deaths: p.deaths,
         headshots: p.headshots,
+        score: p.score,
+        roundWins: p.roundWins,
         shotsFired: p.shotsFired,
         shotsHit: p.shotsHit,
         accuracy,
         kdRatio,
-        isWinner: winner ? p.id === winner.id : p.kills === topKills && topKills > 0,
+        isWinner: winner ? p.id === winner.id : p.score === topScore && topScore > 0,
       };
     });
 
     const payload: MatchEndPayload = {
       roomCode: room.code,
       mapId: room.settings.mapId,
+      gameMode: room.settings.gameMode,
       durationPlayedSeconds: Math.max(1, Math.round((now - room.matchStartedAt) / 1000)),
       winnerId: winner?.id ?? null,
       winnerName: winner ? winner.name : isDraw ? 'Draw' : 'Match Complete',
@@ -515,6 +709,10 @@ export class GameServer {
     if ((room.phase === 'playing' || room.phase === 'countdown') && room.players.size < 2) {
       this.finishMatch(room);
       return;
+    }
+
+    if (room.phase === 'playing' && room.settings.gameMode === 'elimination') {
+      this.checkEliminationRoundEnd(room, Date.now());
     }
 
     this.broadcastRoomState(room);
@@ -574,6 +772,19 @@ export class GameServer {
             countdownEndsAt: 0,
             matchStartedAt: 0,
             matchEndsAt: 0,
+            roundNumber: 1,
+            roundStartedAt: 0,
+            roundIntermissionEndsAt: 0,
+            lastRoundWinnerName: null,
+            safeZoneX: 0,
+            safeZoneZ: 0,
+            safeZoneRadius: SAFE_ZONE_START_RADIUS,
+            safeZoneShrinking: false,
+            vantageIndex: 0,
+            vantageRotatesAt: 0,
+            vantageHolderId: null,
+            vantageHolderName: null,
+            vantageContested: false,
           };
 
           const hostPlayer = this.createServerPlayer(socket.id, nick.value, OPERATOR_ACCENT_COLORS[0]);
@@ -894,10 +1105,11 @@ export class GameServer {
 
         const now = Date.now();
         if (player.reloadingUntil > now) return;
-        if (player.ammo >= SNIPER_CONFIG.magazineSize) return;
+        const maxAmmo = this.getMaxAmmo(room);
+        if (player.ammo >= maxAmmo) return;
 
         player.reloadStartedAt = now;
-        player.reloadingUntil = now + SNIPER_CONFIG.reloadDurationMs;
+        player.reloadingUntil = now + this.getReloadDurationMs(room);
         player.aiming = false;
         player.zoomLevel = 0;
       });
@@ -908,13 +1120,16 @@ export class GameServer {
         if (!code) return;
         const room = this.rooms.get(code);
         if (!room || room.phase !== 'playing') return;
+        if (room.roundIntermissionEndsAt > Date.now()) return;
         const shooter = room.players.get(socket.id);
         if (!shooter || !shooter.alive) return;
 
         const now = Date.now();
+        const maxAmmo = this.getMaxAmmo(room);
+        const reloadDur = this.getReloadDurationMs(room);
         // Complete reload if finished
         if (shooter.reloadingUntil > 0 && now >= shooter.reloadingUntil) {
-          shooter.ammo = SNIPER_CONFIG.magazineSize;
+          shooter.ammo = maxAmmo;
           shooter.reloadingUntil = 0;
         }
 
@@ -947,10 +1162,10 @@ export class GameServer {
         shooter.shotsFired += 1;
         room.lastActivityAt = now;
 
-        // Auto-start reload if magazine emptied
+        // Auto-start reload if magazine emptied (may be refunded immediately on One in the Chamber kill)
         if (shooter.ammo === 0) {
           shooter.reloadStartedAt = now + 350;
-          shooter.reloadingUntil = now + 350 + SNIPER_CONFIG.reloadDurationMs;
+          shooter.reloadingUntil = now + 350 + reloadDur;
         }
 
         // Authoritative shot origin at shooter's crouched/leaned eye position (cannot shoot through walls)
@@ -994,7 +1209,12 @@ export class GameServer {
             if (victim.spawnProtectedUntil <= now) {
               const isHeadshot = playerHit.hitPart === 'head';
               hitType = isHeadshot ? 'head' : 'body';
-              const damage = isHeadshot ? room.settings.headshotDamage : room.settings.bodyDamage;
+              const damage =
+                room.settings.gameMode === 'one_in_chamber'
+                  ? SNIPER_CONFIG.maxHealth
+                  : isHeadshot
+                    ? room.settings.headshotDamage
+                    : room.settings.bodyDamage;
 
               shooter.shotsHit += 1;
               victim.hp = Math.max(0, victim.hp - damage);
@@ -1029,10 +1249,27 @@ export class GameServer {
                 victim.aiming = false;
                 victim.zoomLevel = 0;
                 victim.reloadingUntil = 0;
-                victim.respawnAt = now + room.settings.respawnDelaySeconds * 1000;
+                victim.respawnAt =
+                  room.settings.gameMode === 'elimination'
+                    ? 0
+                    : now + room.settings.respawnDelaySeconds * 1000;
 
                 shooter.kills += 1;
                 if (isHeadshot) shooter.headshots += 1;
+
+                // Mode-specific scoring & ammo refund rules
+                if (room.settings.gameMode === 'one_in_chamber') {
+                  // Instant round refund on elimination!
+                  shooter.ammo = 1;
+                  shooter.reloadingUntil = 0;
+                  shooter.reloadStartedAt = 0;
+                  shooter.score = shooter.kills;
+                } else if (room.settings.gameMode === 'king_of_vantage') {
+                  const inVantage = this.isPlayerInVantageZone(room, shooter);
+                  shooter.score += inVantage ? 6 : 3;
+                } else if (room.settings.gameMode === 'ffa') {
+                  shooter.score = shooter.kills;
+                }
 
                 const killEntry: KillFeedEntry = {
                   id: `${now}_${shooter.id.slice(0, 4)}_${victim.id.slice(0, 4)}`,
@@ -1046,8 +1283,9 @@ export class GameServer {
                 };
                 this.io.to(room.code).emit('game:kill', killEntry);
 
-                // Check score limit victory
-                if (room.settings.scoreLimit > 0 && shooter.kills >= room.settings.scoreLimit) {
+                if (room.settings.gameMode === 'elimination') {
+                  this.checkEliminationRoundEnd(room, now);
+                } else if (room.settings.scoreLimit > 0 && shooter.score >= room.settings.scoreLimit) {
                   this.finishMatch(room);
                 }
               }
@@ -1082,6 +1320,9 @@ export class GameServer {
     if (patch.mapId && ALLOWED_MAPS.has(patch.mapId)) {
       next.mapId = patch.mapId;
     }
+    if (patch.gameMode && ALLOWED_MODES.has(patch.gameMode)) {
+      next.gameMode = patch.gameMode;
+    }
     if (patch.durationSeconds !== undefined) {
       next.durationSeconds = Math.round(clampFinite(patch.durationSeconds, 60, 900, base.durationSeconds));
     }
@@ -1098,7 +1339,7 @@ export class GameServer {
       next.allowMidMatchJoin = patch.allowMidMatchJoin;
     }
     if (patch.scoreLimit !== undefined) {
-      next.scoreLimit = Math.round(clampFinite(patch.scoreLimit, 0, 50, base.scoreLimit));
+      next.scoreLimit = Math.round(clampFinite(patch.scoreLimit, 0, 200, base.scoreLimit));
     }
     return next;
   }
@@ -1113,6 +1354,8 @@ export class GameServer {
             room.phase = 'playing';
             room.matchStartedAt = now;
             room.matchEndsAt = now + room.settings.durationSeconds * 1000;
+            room.roundStartedAt = now;
+            room.vantageRotatesAt = now + VANTAGE_ROTATION_MS;
             this.broadcastRoomState(room);
           }
           this.io.to(room.code).emit('game:world', this.serializeWorld(room));
@@ -1120,15 +1363,121 @@ export class GameServer {
         }
 
         if (room.phase === 'playing') {
+          const maxAmmo = this.getMaxAmmo(room);
+
           // Process reloads & respawns
           for (const p of room.players.values()) {
             if (!p.alive && p.respawnAt > 0 && now >= p.respawnAt) {
               this.spawnPlayerForMatch(room, p, now);
             }
             if (p.alive && p.reloadingUntil > 0 && now >= p.reloadingUntil) {
-              p.ammo = SNIPER_CONFIG.magazineSize;
+              p.ammo = maxAmmo;
               p.reloadingUntil = 0;
               p.reloadStartedAt = 0;
+            }
+          }
+
+          // Mode 1: Elimination Rounds — intermission transition & shrinking safe zone storm
+          if (room.settings.gameMode === 'elimination') {
+            if (room.roundIntermissionEndsAt > 0) {
+              if (now >= room.roundIntermissionEndsAt) {
+                this.startEliminationRound(room, now);
+              }
+            } else {
+              if (now - room.roundStartedAt >= SAFE_ZONE_SHRINK_DELAY_MS) {
+                room.safeZoneShrinking = true;
+                room.safeZoneRadius = Math.max(
+                  SAFE_ZONE_MIN_RADIUS,
+                  room.safeZoneRadius - SAFE_ZONE_SHRINK_RATE_MPS * 0.05,
+                );
+              }
+
+              // Apply authoritative storm damage outside safe zone (8 HP/sec)
+              let stormEliminated = false;
+              for (const p of room.players.values()) {
+                if (!p.alive) continue;
+                const distFromZone = Math.hypot(p.x - room.safeZoneX, p.z - room.safeZoneZ);
+                if (distFromZone > room.safeZoneRadius && now - p.lastZoneTickAt >= 1000) {
+                  p.lastZoneTickAt = now;
+                  p.hp = Math.max(0, p.hp - 8);
+                  const dmgEvent: DamageEvent = {
+                    attackerId: 'storm',
+                    attackerName: 'Storm Perimeter',
+                    attackerPos: { x: room.safeZoneX, y: p.y, z: room.safeZoneZ },
+                    damage: 8,
+                    headshot: false,
+                    hpRemaining: p.hp,
+                  };
+                  this.io.to(p.id).emit('game:damaged', dmgEvent);
+                  if (p.hp <= 0) {
+                    p.alive = false;
+                    p.deaths += 1;
+                    p.aiming = false;
+                    p.zoomLevel = 0;
+                    p.reloadingUntil = 0;
+                    p.respawnAt = 0;
+                    stormEliminated = true;
+                    const killEntry: KillFeedEntry = {
+                      id: `${now}_storm_${p.id.slice(0, 4)}`,
+                      killerId: 'storm',
+                      killerName: 'Storm Zone',
+                      victimId: p.id,
+                      victimName: p.name,
+                      headshot: false,
+                      distanceMeters: Math.round(distFromZone),
+                      timestamp: now,
+                    };
+                    this.io.to(room.code).emit('game:kill', killEntry);
+                  }
+                }
+              }
+              if (stormEliminated) {
+                this.checkEliminationRoundEnd(room, now);
+                if ((room.phase as RoomPhase) === 'ended') continue;
+              }
+            }
+          }
+
+          // Mode 2: King of the Vantage — rotating elevated beacon capture (+1 pt/sec)
+          if (room.settings.gameMode === 'king_of_vantage') {
+            const map = getMapById(room.settings.mapId);
+            if (map.vantageZones.length > 0) {
+              if (now >= room.vantageRotatesAt) {
+                room.vantageIndex = (room.vantageIndex + 1) % map.vantageZones.length;
+                room.vantageRotatesAt = now + VANTAGE_ROTATION_MS;
+              }
+
+              const occupants: ServerPlayer[] = [];
+              for (const p of room.players.values()) {
+                if (this.isPlayerInVantageZone(room, p)) {
+                  occupants.push(p);
+                }
+              }
+
+              if (occupants.length === 1) {
+                const holder = occupants[0];
+                room.vantageContested = false;
+                room.vantageHolderId = holder.id;
+                room.vantageHolderName = holder.name;
+                holder.vantageAccum += 0.05;
+                if (holder.vantageAccum >= 1) {
+                  const pts = Math.floor(holder.vantageAccum);
+                  holder.vantageAccum -= pts;
+                  holder.score += pts;
+                  if (room.settings.scoreLimit > 0 && holder.score >= room.settings.scoreLimit) {
+                    this.finishMatch(room);
+                    continue;
+                  }
+                }
+              } else if (occupants.length > 1) {
+                room.vantageContested = true;
+                room.vantageHolderId = null;
+                room.vantageHolderName = null;
+              } else {
+                room.vantageContested = false;
+                room.vantageHolderId = null;
+                room.vantageHolderName = null;
+              }
             }
           }
 
