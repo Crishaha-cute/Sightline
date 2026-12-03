@@ -179,7 +179,6 @@ export class SniperGameEngine {
   private currentCrouch = 0; // 0..1 damped
   private targetLean: -1 | 0 | 1 = 0;
   private currentLean = 0; // -1..1 damped
-  private mobileLean: -1 | 0 | 1 = 0;
   private currentFov = 68;
   private currentCamPos = new THREE.Vector3(0, 18, 44);
   private recoilPitch = 0;
@@ -353,7 +352,6 @@ export class SniperGameEngine {
     this.currentCrouch = 0;
     this.targetLean = 0;
     this.currentLean = 0;
-    this.mobileLean = 0;
     this.heldKeys.clear();
     this.mobileMoveX = 0;
     this.mobileMoveY = 0;
@@ -481,7 +479,7 @@ export class SniperGameEngine {
 
   public toggleMobileLean(dir: -1 | 1): void {
     if (this.mode === 'menu' || this.paused || !this.localAlive) return;
-    this.mobileLean = this.mobileLean === dir ? 0 : dir;
+    this.targetLean = this.targetLean === dir ? 0 : dir;
     this.emitHudNow();
   }
 
@@ -616,7 +614,7 @@ export class SniperGameEngine {
           this.localYaw = ps.yaw;
           this.localPitch = 0;
           this.crouching = false;
-          this.mobileLean = 0;
+          this.targetLean = 0;
         } else if (distErr > 2.4 || snapshot.phase === 'countdown') {
           this.localBody.x = ps.x;
           this.localBody.y = ps.y;
@@ -1170,14 +1168,9 @@ export class SniperGameEngine {
     }
     const sprint = rawSprint && !this.crouching;
 
-    // Resolve Q (left = -1) and E (right = +1) lean input
-    if (this.paused || !this.localAlive) {
+    // Reset lean if eliminated; otherwise Q / E stays toggled until pressed again
+    if (!this.localAlive) {
       this.targetLean = 0;
-    } else {
-      const leanL = this.heldKeys.has('KeyQ') ? 1 : 0;
-      const leanR = this.heldKeys.has('KeyE') ? 1 : 0;
-      const keyLean = (leanR - leanL) as -1 | 0 | 1;
-      this.targetLean = keyLean !== 0 ? keyLean : this.mobileLean;
     }
 
     // Smooth exponential damping for crouch & lean transitions
@@ -1576,6 +1569,10 @@ export class SniperGameEngine {
       this.jumpQueued = true;
     } else if (e.code === 'KeyC' && !e.repeat) {
       this.triggerCrouchToggle();
+    } else if (e.code === 'KeyQ' && !e.repeat) {
+      this.toggleMobileLean(-1);
+    } else if (e.code === 'KeyE' && !e.repeat) {
+      this.toggleMobileLean(1);
     } else if (e.code === 'KeyR' && !e.repeat) {
       this.triggerReload();
     } else if ((e.code === 'KeyF' || e.code === 'KeyV') && !e.repeat) {
