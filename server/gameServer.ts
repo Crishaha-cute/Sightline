@@ -627,6 +627,8 @@ export class GameServer {
       p.shotsFired = 0;
       p.shotsHit = 0;
       p.lastProcessedSeq = 0;
+      p.lastInputAt = now;
+      p.inputTimeBudgetSec = 0.28;
     }
 
     this.broadcastRoomState(room);
@@ -1091,6 +1093,7 @@ export class GameServer {
           player.vx = 0;
           player.vz = 0;
           player.sprinting = false;
+          player.inputTimeBudgetSec = 0.28;
           return;
         }
 
@@ -1427,6 +1430,10 @@ export class GameServer {
             room.matchEndsAt = now + room.settings.durationSeconds * 1000;
             room.roundStartedAt = now;
             room.vantageRotatesAt = now + VANTAGE_ROTATION_MS;
+            for (const p of room.players.values()) {
+              p.lastInputAt = now;
+              p.inputTimeBudgetSec = 0.28;
+            }
             this.broadcastRoomState(room);
           }
           this.io.to(room.code).emit('game:world', this.serializeWorld(room));

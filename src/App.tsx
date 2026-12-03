@@ -60,6 +60,7 @@ const INITIAL_HUD: HudTelemetry = {
   boltCooldownProgress: 1,
   practiceHits: 0,
   practiceHeadshots: 0,
+  fps: 60,
 };
 
 function detectMobileDevice(): boolean {
@@ -191,6 +192,7 @@ export default function App() {
   });
 
   const [connected, setConnected] = useState(false);
+  const [pingMs, setPingMs] = useState<number>(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -279,8 +281,9 @@ export default function App() {
     engineRef.current = engine;
 
     const mp = new MultiplayerClient({
-      onConnectionChange: (isConn) => {
+      onConnectionChange: (isConn, ping) => {
         setConnected(isConn);
+        setPingMs(isConn ? ping : 0);
       },
       onRoomUpdated: (updatedRoom) => {
         setRoom(updatedRoom);
@@ -309,10 +312,14 @@ export default function App() {
               localPlayerId: myId,
               localName: me?.name ?? 'Operator',
               localColor: me?.color ?? '#E5A024',
+              phase: updatedRoom.phase,
             });
             setScreen('playing');
+          } else {
+            engine.setMatchPhase(updatedRoom.phase);
           }
         } else if (updatedRoom.phase === 'ended') {
+          engine.setMatchPhase('ended');
           engine.setPaused(true);
           engine.exitPointerLock();
           setPaused(false);
@@ -373,6 +380,7 @@ export default function App() {
       },
       onMatchEnded: (payload) => {
         setMatchResult(payload);
+        engine.setMatchPhase('ended');
         engine.setPaused(true);
         engine.exitPointerLock();
         setPaused(false);
@@ -748,6 +756,7 @@ export default function App() {
             lastKillerHeadshot={lastKiller?.headshot ?? false}
             scoreboardOpen={scoreboardOpen}
             isMobileMode={settings.showMobileControls}
+            pingMs={connected ? pingMs : null}
             onRequestPointerLock={handleRequestPointerLock}
             onSelectWeapon={handleSelectWeapon}
           />

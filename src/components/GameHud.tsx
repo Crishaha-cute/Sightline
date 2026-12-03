@@ -30,6 +30,7 @@ interface GameHudProps {
   lastKillerHeadshot: boolean;
   scoreboardOpen: boolean;
   isMobileMode: boolean;
+  pingMs?: number | null;
   onRequestPointerLock: () => void;
   onSelectWeapon?: (weapon: WeaponId) => void;
 }
@@ -77,6 +78,7 @@ export const GameHud: React.FC<GameHudProps> = memo(({
   lastKillerHeadshot,
   scoreboardOpen,
   isMobileMode,
+  pingMs,
   onRequestPointerLock,
   onSelectWeapon,
 }) => {
@@ -287,6 +289,17 @@ export const GameHud: React.FC<GameHudProps> = memo(({
         />
       )}
 
+      {/* Outside Safe Zone Persistent Crimson Storm Vignette */}
+      {mode === 'multiplayer' && hud.outsideSafeZone && hud.alive && (
+        <div
+          className="fixed inset-0 pointer-events-none animate-pulse"
+          style={{
+            boxShadow: 'inset 0 0 110px rgba(244, 63, 94, 0.58)',
+            border: '3px solid rgba(251, 113, 133, 0.55)',
+          }}
+        />
+      )}
+
       {/* 4. Top-Center Match Timer & Mode Score Cluster (Compact on Mobile Landscape) */}
       <div
         className={`fixed left-1/2 -translate-x-1/2 flex flex-col items-center ${
@@ -423,59 +436,96 @@ export const GameHud: React.FC<GameHudProps> = memo(({
         )}
       </div>
 
-      {/* 5. Top-Right Kill Feed (Compact 3-row on Mobile so it clears Zoom button cleanly) */}
-      {killFeed.length > 0 && (
+      {/* 5. Top-Right Compact FPS / Ping & Kill Feed Stack */}
+      <div
+        className={`fixed flex flex-col items-end ${
+          isMobileMode ? 'top-2 right-2.5 gap-1 max-w-[195px]' : 'top-3.5 right-4 gap-1.5 max-w-xs'
+        }`}
+      >
+        {/* Small FPS & Ping Readout */}
         <div
-          className={`fixed flex flex-col items-end ${
-            isMobileMode ? 'top-2 right-2.5 gap-1 max-w-[195px]' : 'top-4 right-4 gap-1.5 max-w-xs'
+          className={`rounded-md bg-[#0A0E15]/82 border border-white/10 font-mono-tabular flex items-center leading-none ${
+            isMobileMode ? 'px-2 py-1 text-[10px] gap-1.5' : 'px-2.5 py-1 text-[11px] gap-2'
           }`}
         >
-          {killFeed.slice(0, isMobileMode ? 3 : 5).map((entry) => (
-            <div
-              key={entry.id}
-              className={`rounded-md bg-[#0A0E15]/88 border border-white/10 flex items-center ${
-                isMobileMode ? 'px-2 py-0.5 text-[10px] gap-1.5' : 'px-3 py-1.5 text-xs gap-2'
-              }`}
-            >
-              <span
-                className={`truncate max-w-[72px] ${
-                  entry.killerId === localPlayerId ? 'text-[#E5A024] font-semibold' : 'text-slate-100 font-medium'
-                }`}
-              >
-                {entry.killerName}
-              </span>
+          <span
+            className={
+              hud.fps >= 50
+                ? 'text-emerald-400 font-semibold'
+                : hud.fps >= 30
+                  ? 'text-[#E5A024] font-semibold'
+                  : 'text-red-400 font-semibold'
+            }
+          >
+            {hud.fps} <span className="text-slate-400 font-normal">FPS</span>
+          </span>
+          {pingMs !== null && pingMs !== undefined && (
+            <>
+              <span className="text-slate-600">·</span>
               <span
                 className={
-                  entry.headshot
-                    ? 'text-red-400 flex items-center gap-0.5 shrink-0'
-                    : entry.weapon === 'knife'
-                      ? 'text-[#E5A024] flex items-center shrink-0'
-                      : 'text-slate-400 flex items-center shrink-0'
+                  pingMs <= 0
+                    ? 'text-slate-300 font-semibold'
+                    : pingMs <= 80
+                      ? 'text-emerald-400 font-semibold'
+                      : pingMs <= 150
+                        ? 'text-[#E5A024] font-semibold'
+                        : 'text-red-400 font-semibold'
                 }
               >
-                {entry.weapon === 'knife' ? (
-                  <KnifeIcon className={isMobileMode ? 'w-3 h-3' : 'w-3.5 h-3.5'} />
-                ) : (
-                  <Crosshair className={isMobileMode ? 'w-3 h-3' : 'w-3.5 h-3.5'} />
-                )}
-                {entry.headshot && <span className="text-[9px] font-bold">HS</span>}
+                {pingMs > 0 ? pingMs : '--'}
+                <span className="text-slate-400 font-normal">ms</span>
               </span>
-              <span
-                className={`truncate max-w-[72px] ${
-                  entry.victimId === localPlayerId ? 'text-red-300 font-semibold' : 'text-slate-300'
-                }`}
-              >
-                {entry.victimName}
-              </span>
-              {!isMobileMode && (
-                <span className="font-mono-tabular text-[10px] text-slate-500">
-                  {entry.distanceMeters}m
-                </span>
-              )}
-            </div>
-          ))}
+            </>
+          )}
         </div>
-      )}
+
+        {/* Kill Feed (Compact 2-row on Mobile so it stays well clear of Zoom button) */}
+        {killFeed.slice(0, isMobileMode ? 2 : 5).map((entry) => (
+          <div
+            key={entry.id}
+            className={`rounded-md bg-[#0A0E15]/88 border border-white/10 flex items-center ${
+              isMobileMode ? 'px-2 py-0.5 text-[10px] gap-1.5' : 'px-3 py-1.5 text-xs gap-2'
+            }`}
+          >
+            <span
+              className={`truncate max-w-[72px] ${
+                entry.killerId === localPlayerId ? 'text-[#E5A024] font-semibold' : 'text-slate-100 font-medium'
+              }`}
+            >
+              {entry.killerName}
+            </span>
+            <span
+              className={
+                entry.headshot
+                  ? 'text-red-400 flex items-center gap-0.5 shrink-0'
+                  : entry.weapon === 'knife'
+                    ? 'text-[#E5A024] flex items-center shrink-0'
+                    : 'text-slate-400 flex items-center shrink-0'
+              }
+            >
+              {entry.weapon === 'knife' ? (
+                <KnifeIcon className={isMobileMode ? 'w-3 h-3' : 'w-3.5 h-3.5'} />
+              ) : (
+                <Crosshair className={isMobileMode ? 'w-3 h-3' : 'w-3.5 h-3.5'} />
+              )}
+              {entry.headshot && <span className="text-[9px] font-bold">HS</span>}
+            </span>
+            <span
+              className={`truncate max-w-[72px] ${
+                entry.victimId === localPlayerId ? 'text-red-300 font-semibold' : 'text-slate-300'
+              }`}
+            >
+              {entry.victimName}
+            </span>
+            {!isMobileMode && (
+              <span className="font-mono-tabular text-[10px] text-slate-500">
+                {entry.distanceMeters}m
+              </span>
+            )}
+          </div>
+        ))}
+      </div>
 
       {/* 6. Health Cluster: Compact Bottom-Center Strip on Mobile (clears Joystick & Weapon Tab); Bottom-Left on Desktop */}
       {isMobileMode ? (

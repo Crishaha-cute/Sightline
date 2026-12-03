@@ -82,7 +82,7 @@ export class MultiplayerClient {
       this.handlers.onMatchEnded(payload);
     });
 
-    this.pingTimer = setInterval(() => this.measurePing(), 4000);
+    this.pingTimer = setInterval(() => this.measurePing(), 2500);
   }
 
   public get id(): string {
