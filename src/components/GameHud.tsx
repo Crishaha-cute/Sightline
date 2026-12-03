@@ -77,40 +77,32 @@ export const GameHud: React.FC<GameHudProps> = memo(({
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none select-none overflow-hidden">
-      {/* 1. Sniper Scope Overlay (Full-Screen Tactical Mil-Dot Optic) */}
+      {/* 1. Sniper Scope Overlay (GPU-Composited Ocular Housing + Crisp Mil-Dot Reticle) */}
       {hud.aiming && hud.alive && (
         <div className="fixed inset-0 pointer-events-none">
+          {/* Fast GPU radial ocular vignette + black outer housing (avoids expensive SVG <mask> compositing) */}
+          <div
+            className="fixed inset-0"
+            style={{
+              background:
+                'radial-gradient(circle at 50% 50%, rgba(0,0,0,0) 0%, rgba(0,0,0,0) 31vmin, rgba(5,7,11,0.58) 38vmin, #05070B 41.5vmin, #05070B 100%)',
+            }}
+          />
           <svg
             viewBox="0 0 1000 1000"
-            preserveAspectRatio="xMidYMid slice"
-            className="w-full h-full"
+            preserveAspectRatio="xMidYMid meet"
+            className="fixed inset-0 w-full h-full"
             aria-hidden="true"
           >
-            <defs>
-              <mask id="scope-lens-mask">
-                <rect width="1000" height="1000" fill="white" />
-                <circle cx="500" cy="500" r="355" fill="black" />
-              </mask>
-              <radialGradient id="scope-edge-vignette" cx="50%" cy="50%" r="50%">
-                <stop offset="78%" stopColor="rgba(0,0,0,0)" />
-                <stop offset="96%" stopColor="rgba(0,0,0,0.62)" />
-                <stop offset="100%" stopColor="rgba(0,0,0,0.95)" />
-              </radialGradient>
-            </defs>
-
-            {/* Dark outer ocular housing */}
-            <rect width="1000" height="1000" fill="#05070B" mask="url(#scope-lens-mask)" />
-            {/* Inner lens edge vignette */}
-            <circle cx="500" cy="500" r="355" fill="url(#scope-edge-vignette)" />
             {/* Machined scope ring */}
-            <circle cx="500" cy="500" r="355" fill="none" stroke="#1E293B" strokeWidth="6" />
-            <circle cx="500" cy="500" r="348" fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
+            <circle cx="500" cy="500" r="415" fill="none" stroke="#1E293B" strokeWidth="7" />
+            <circle cx="500" cy="500" r="406" fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="1.2" />
 
             {/* Heavy outer reticle posts */}
-            <line x1="145" y1="500" x2="365" y2="500" stroke="#0B0F17" strokeWidth="4.5" />
-            <line x1="635" y1="500" x2="855" y2="500" stroke="#0B0F17" strokeWidth="4.5" />
-            <line x1="500" y1="635" x2="500" y2="855" stroke="#0B0F17" strokeWidth="4.5" />
-            <line x1="500" y1="145" x2="500" y2="365" stroke="#0B0F17" strokeWidth="3" />
+            <line x1="85" y1="500" x2="365" y2="500" stroke="#0B0F17" strokeWidth="4.5" />
+            <line x1="635" y1="500" x2="915" y2="500" stroke="#0B0F17" strokeWidth="4.5" />
+            <line x1="500" y1="635" x2="500" y2="915" stroke="#0B0F17" strokeWidth="4.5" />
+            <line x1="500" y1="85" x2="500" y2="365" stroke="#0B0F17" strokeWidth="3" />
 
             {/* Fine central mil-dot crosshairs */}
             <line x1="365" y1="500" x2="635" y2="500" stroke="#0F172A" strokeWidth="1.2" />
@@ -138,7 +130,7 @@ export const GameHud: React.FC<GameHudProps> = memo(({
               </g>
             ))}
 
-            {/* Illuminated central amber/red ballistic dot */}
+            {/* Illuminated central ballistic dot */}
             <circle cx="500" cy="500" r="2.6" fill="#EF4444" />
           </svg>
 

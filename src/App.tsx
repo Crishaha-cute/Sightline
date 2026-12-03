@@ -63,13 +63,22 @@ const INITIAL_HUD: HudTelemetry = {
 function detectMobileDevice(): boolean {
   if (typeof window === 'undefined') return false;
   const ua = navigator.userAgent || '';
+  const uaDataMobile = (navigator as Navigator & { userAgentData?: { mobile?: boolean } }).userAgentData?.mobile;
   const isMobileUa =
+    Boolean(uaDataMobile) ||
     /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile|Tablet/i.test(ua) ||
     (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1 && window.matchMedia?.('(pointer: coarse)').matches);
   const hasCoarsePrimary = window.matchMedia?.('(pointer: coarse)').matches ?? false;
   const hasFinePointer = window.matchMedia?.('(pointer: fine)').matches ?? false;
-  const isSmallViewport = Math.min(window.innerWidth, window.innerHeight) <= 900;
+  const isSmallViewport = Math.min(window.innerWidth, window.innerHeight) <= 920;
   return Boolean(isMobileUa || (hasCoarsePrimary && !hasFinePointer && isSmallViewport));
+}
+
+function detectPortraitOrientation(): boolean {
+  if (typeof window === 'undefined') return false;
+  const mediaPortrait = window.matchMedia?.('(orientation: portrait)').matches ?? false;
+  const dimPortrait = window.innerHeight > window.innerWidth;
+  return dimPortrait || (mediaPortrait && window.innerHeight >= window.innerWidth);
 }
 
 async function requestMobileLandscape(): Promise<boolean> {
@@ -90,7 +99,7 @@ async function requestMobileLandscape(): Promise<boolean> {
       return true;
     }
   } catch {
-    // Fallback handled by the portrait rotate overlay
+    // Fallback handled by the mandatory portrait rotate screen
   }
   return false;
 }
@@ -113,10 +122,9 @@ export default function App() {
   const mpRef = useRef<MultiplayerClient | null>(null);
   const soundRef = useRef<SoundEngine | null>(null);
 
-  const [isMobileDevice] = useState<boolean>(() => detectMobileDevice());
-  const [isPortrait, setIsPortrait] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false,
-  );
+  const [isMobileDevice, setIsMobileDevice] = useState<boolean>(() => detectMobileDevice());
+  const [isPortrait, setIsPortrait] = useState<boolean>(() => detectPortraitOrientation());
+  const [rotateHint, setRotateHint] = useState<string | null>(null);
 
   const [loading, setLoading] = useState<{ active: boolean; percent: number; label: string }>({
     active: true,
@@ -360,15 +368,36 @@ export default function App() {
 
   // Track mobile orientation & suspend 3D rendering while mobile device is upright in portrait
   useEffect(() => {
+    let settleTimer: number | null = null;
     const syncOrientation = () => {
-      const portraitNow = window.innerHeight > window.innerWidth;
+      const mobileNow = detectMobileDevice();
+      const portraitNow = detectPortraitOrientation();
+      setIsMobileDevice(mobileNow);
       setIsPortrait(portraitNow);
+      if (!portraitNow) {
+        setRotateHint(null);
+      }
     };
+    const handleOrientationEvent = () => {
+      syncOrientation();
+      // iOS Safari & some Android browsers update innerWidth/innerHeight ~120ms after orientationchange
+      if (settleTimer) window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(() => {
+        syncOrientation();
+        window.dispatchEvent(new Event('resize'));
+      }, 150);
+    };
+
     window.addEventListener('resize', syncOrientation);
-    window.addEventListener('orientationchange', syncOrientation);
+    window.addEventListener('orientationchange', handleOrientationEvent);
+    window.screen?.orientation?.addEventListener?.('change', handleOrientationEvent);
+    window.visualViewport?.addEventListener('resize', syncOrientation);
     return () => {
+      if (settleTimer) window.clearTimeout(settleTimer);
       window.removeEventListener('resize', syncOrientation);
-      window.removeEventListener('orientationchange', syncOrientation);
+      window.removeEventListener('orientationchange', handleOrientationEvent);
+      window.screen?.orientation?.removeEventListener?.('change', handleOrientationEvent);
+      window.visualViewport?.removeEventListener('resize', syncOrientation);
     };
   }, []);
 
@@ -379,6 +408,13 @@ export default function App() {
       window.dispatchEvent(new Event('resize'));
     }
   }, [isMobileDevice, isPortrait]);
+
+  const handleRequestRotate = async () => {
+    const locked = await requestMobileLandscape();
+    if (!locked && detectPortraitOrientation()) {
+      setRotateHint('Turn your phone sideways (make sure Portrait Lock is off).');
+    }
+  };
 
   const handleSettingsChange = (next: UserSettings) => {
     setSettings(next);
@@ -720,7 +756,10 @@ export default function App() {
 
       {/* Mandatory Mobile Rotate-to-Landscape Gate */}
       {isMobileDevice && isPortrait && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center p-6 bg-[#070A10] text-center select-none">
+        <div
+          onClick={() => void handleRequestRotate()}
+          className="fixed inset-0 z-[70] flex items-center justify-center p-6 bg-[#070A10] text-center select-none"
+        >
           <div className="w-full max-w-xs rounded-xl bg-[#0D121B] border border-white/12 p-6 shadow-2xl space-y-5">
             <div className="mx-auto w-16 h-16 rounded-2xl bg-[#E5A024]/15 border border-[#E5A024]/45 flex items-center justify-center">
               <Smartphone className="w-8 h-8 text-[#E5A024] animate-rotate-phone" />
@@ -730,19 +769,27 @@ export default function App() {
                 Landscape Required
               </div>
               <h2 className="font-display text-xl font-bold tracking-wide text-white">
-                Rotate Your Device
+                Rotate Your Phone
               </h2>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Turn your phone sideways to play SIGHTLINE with full widescreen sniper optics and smooth two-thumb controls.
+                Turn your device sideways to play SIGHTLINE with full widescreen sniper optics and smooth two-thumb controls.
               </p>
             </div>
             <button
               type="button"
-              onClick={() => void requestMobileLandscape()}
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleRequestRotate();
+              }}
               className="w-full h-11 rounded-lg bg-[#E5A024] hover:bg-[#F2AF32] active:scale-[0.98] text-slate-950 font-display font-bold text-xs tracking-wider cursor-pointer transition-transform"
             >
               Rotate &amp; Lock Landscape
             </button>
+            {rotateHint && (
+              <p className="text-[11px] text-amber-300/90 leading-snug">
+                {rotateHint}
+              </p>
+            )}
           </div>
         </div>
       )}

@@ -159,7 +159,7 @@ export const MobileControls: React.FC<MobileControlsProps> = memo(({
     <div className="fixed inset-0 z-15 pointer-events-none select-none">
       {/* Full-screen background look-drag zone (works with any custom / left-handed HUD placement) */}
       <div
-        className="fixed inset-0 pointer-events-auto"
+        className="fixed inset-0 pointer-events-auto touch-none"
         onTouchStart={handleLookStart}
         onTouchMove={handleLookMove}
         onTouchEnd={handleLookEnd}

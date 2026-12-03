@@ -137,8 +137,10 @@ export class SniperGameEngine {
   private materials: MaterialLibrary;
   private sunLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
-  private rimLight: THREE.DirectionalLight;
-  private muzzleLight: THREE.PointLight;
+  private rimLight: THREE.DirectionalLight | null = null;
+  private muzzleFlashSprite: THREE.Sprite;
+  private muzzleFlashMat: THREE.SpriteMaterial;
+  private muzzleFlashTex: THREE.CanvasTexture;
   private muzzleFlashTimer = 0;
 
   private currentMapId: MapId = 'outpost_ridge';
@@ -173,6 +175,8 @@ export class SniperGameEngine {
   private localBody: PhysicsBody = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, grounded: true };
   private localYaw = 0;
   private localPitch = 0;
+  private targetYaw = 0;
+  private targetPitch = 0;
   private localHp = 100;
   private localAlive = true;
   private localRespawnMs = 0;
@@ -259,9 +263,9 @@ export class SniperGameEngine {
     this.isMobile = isMobile;
     this.currentMap = getMapById('outpost_ridge');
 
-    // 1. Renderer setup (exact Three.js skill spec, optimized for mobile tile GPUs)
+    // 1. Renderer setup (disable expensive mobile MSAA resolve; DPR gives crisp edges at 60fps)
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl && this.settings.graphicsQuality !== 'low',
+      antialias: !this.isSoftwareGl && !this.isMobile && this.settings.graphicsQuality !== 'low',
       powerPreference: 'high-performance',
       stencil: false,
     });
@@ -269,6 +273,7 @@ export class SniperGameEngine {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.shadowMap.type = this.isMobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = !this.isMobile;
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
@@ -286,22 +291,22 @@ export class SniperGameEngine {
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
-    // 3. Camera
+    // 3. Camera (tightened far plane for crisp depth precision & faster culling)
     this.camera = new THREE.PerspectiveCamera(
       this.settings.fov,
       (container.clientWidth || window.innerWidth) / Math.max(1, container.clientHeight || window.innerHeight),
       0.15,
-      360,
+      295,
     );
 
-    // 4. Warm/Cool 3-Point Outdoor Tactical Lighting Rig
-    this.hemiLight = new THREE.HemisphereLight(0x8db6e0, 0x3a4838, 0.95);
+    // 4. Warm/Cool Outdoor Tactical Lighting Rig (no per-pixel PointLight overhead!)
+    this.hemiLight = new THREE.HemisphereLight(0x8db6e0, 0x3a4838, this.isMobile ? 1.08 : 0.95);
     this.scene.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight(0xffe4b8, 2.35);
     this.sunLight.position.set(68, 84, 42);
     this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.mapSize.set(this.isMobile ? 1024 : 2048, this.isMobile ? 1024 : 2048);
     const d = 66;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
@@ -313,12 +318,35 @@ export class SniperGameEngine {
     this.sunLight.shadow.normalBias = 0.03;
     this.scene.add(this.sunLight);
 
-    this.rimLight = new THREE.DirectionalLight(0x9bc5f5, 0.45);
-    this.rimLight.position.set(-55, 40, -60);
-    this.scene.add(this.rimLight);
+    if (!this.isMobile) {
+      this.rimLight = new THREE.DirectionalLight(0x9bc5f5, 0.45);
+      this.rimLight.position.set(-55, 40, -60);
+      this.scene.add(this.rimLight);
+    }
 
-    this.muzzleLight = new THREE.PointLight(0xffb84d, 0, 12, 2);
-    this.scene.add(this.muzzleLight);
+    // Zero-shader-cost additive 3D muzzle flash sprite (replaces expensive dynamic PointLight)
+    const flashCanvas = document.createElement('canvas');
+    flashCanvas.width = 64;
+    flashCanvas.height = 64;
+    const fCtx = flashCanvas.getContext('2d')!;
+    const fGrad = fCtx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    fGrad.addColorStop(0, 'rgba(255, 252, 232, 1)');
+    fGrad.addColorStop(0.35, 'rgba(255, 196, 86, 0.85)');
+    fGrad.addColorStop(1, 'rgba(255, 140, 40, 0)');
+    fCtx.fillStyle = fGrad;
+    fCtx.fillRect(0, 0, 64, 64);
+    this.muzzleFlashTex = new THREE.CanvasTexture(flashCanvas);
+    this.muzzleFlashTex.colorSpace = THREE.SRGBColorSpace;
+    this.muzzleFlashMat = new THREE.SpriteMaterial({
+      map: this.muzzleFlashTex,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.muzzleFlashSprite = new THREE.Sprite(this.muzzleFlashMat);
+    this.muzzleFlashSprite.scale.set(1.15, 1.15, 1);
+    this.muzzleFlashSprite.visible = false;
+    this.scene.add(this.muzzleFlashSprite);
 
     // 5. Materials & Pre-Allocated Zero-GC VFX Pools
     this.materials = createMaterialLibrary(this.renderer, this.isSoftwareGl);
@@ -451,6 +479,8 @@ export class SniperGameEngine {
     this.callbacks.onLoadProgress?.(65, `Constructing ${this.currentMap.name} arena...`);
     this.mapSceneHandle = buildMapScene(this.currentMap, this.materials, this.isSoftwareGl, this.isMobile);
     this.scene.add(this.mapSceneHandle.group);
+    // Bake static sun shadow map once for the newly loaded map (crucial when shadowMap.autoUpdate is false on mobile!)
+    this.renderer.shadowMap.needsUpdate = true;
     this.callbacks.onLoadProgress?.(100, 'Arena ready');
   }
 
@@ -509,6 +539,8 @@ export class SniperGameEngine {
       };
       this.localYaw = sp.yaw;
       this.localPitch = 0;
+      this.targetYaw = sp.yaw;
+      this.targetPitch = 0;
       this.localHp = 100;
       this.localAlive = true;
       this.localAmmo = SNIPER_CONFIG.magazineSize;
@@ -594,8 +626,8 @@ export class SniperGameEngine {
     const baseSens = this.aiming ? this.settings.scopeSensitivity : this.settings.mouseSensitivity;
     const factor = 0.0022 * baseSens * zoomSensScale;
     const invY = this.settings.invertY ? -1 : 1;
-    this.localYaw -= dx * factor;
-    this.localPitch = THREE.MathUtils.clamp(this.localPitch - dy * factor * invY, -1.38, 1.38);
+    this.targetYaw -= dx * factor;
+    this.targetPitch = THREE.MathUtils.clamp(this.targetPitch - dy * factor * invY, -1.38, 1.38);
   }
 
   public triggerMobileJump(): void {
@@ -739,7 +771,7 @@ export class SniperGameEngine {
           this.zoomLevel = 0;
         }
 
-        // Smooth reconciliation with authoritative server position (snap on respawn or large drift)
+        // Silky client prediction reconciliation: avoid rubber-banding on normal 50-120ms internet RTT
         const distErr = Math.hypot(ps.x - this.localBody.x, ps.y - this.localBody.y, ps.z - this.localBody.z);
         if (!wasAlive && ps.alive) {
           // Fresh respawn
@@ -751,16 +783,18 @@ export class SniperGameEngine {
           this.localBody.vz = 0;
           this.localYaw = ps.yaw;
           this.localPitch = 0;
+          this.targetYaw = ps.yaw;
+          this.targetPitch = 0;
           this.crouching = false;
           this.targetLean = 0;
-        } else if (distErr > 2.4 || snapshot.phase === 'countdown') {
+        } else if (distErr > 4.2 || snapshot.phase === 'countdown') {
           this.localBody.x = ps.x;
           this.localBody.y = ps.y;
           this.localBody.z = ps.z;
-        } else if (distErr > 0.14) {
-          this.localBody.x = THREE.MathUtils.lerp(this.localBody.x, ps.x, 0.25);
-          this.localBody.y = THREE.MathUtils.lerp(this.localBody.y, ps.y, 0.3);
-          this.localBody.z = THREE.MathUtils.lerp(this.localBody.z, ps.z, 0.25);
+        } else if (distErr > 0.85) {
+          this.localBody.x = THREE.MathUtils.lerp(this.localBody.x, ps.x, 0.12);
+          this.localBody.y = THREE.MathUtils.lerp(this.localBody.y, ps.y, 0.18);
+          this.localBody.z = THREE.MathUtils.lerp(this.localBody.z, ps.z, 0.12);
         }
         continue;
       }
@@ -875,6 +909,8 @@ export class SniperGameEngine {
     }
     this.tracerGeo.dispose();
     this.particleGeo.dispose();
+    this.muzzleFlashTex.dispose();
+    this.muzzleFlashMat.dispose();
     this.safeZoneWall.geometry.dispose();
     (this.safeZoneWall.material as THREE.Material).dispose();
     this.safeZoneRing.geometry.dispose();
@@ -1134,8 +1170,9 @@ export class SniperGameEngine {
   }
 
   private triggerMuzzleFlash(pos: THREE.Vector3): void {
-    this.muzzleLight.position.copy(pos);
-    this.muzzleLight.intensity = 7;
+    this.muzzleFlashSprite.position.copy(pos);
+    this.muzzleFlashSprite.visible = true;
+    this.muzzleFlashMat.opacity = 0.95;
     this.muzzleFlashTimer = 0.065;
   }
 
@@ -1272,10 +1309,19 @@ export class SniperGameEngine {
   }
 
   private stepSimulation(dt: number, nowMs: number): void {
-    // 1. Update Pooled VFX (tracers, muzzle flash, impact sparks — zero GC!)
+    // 0. Silky exponential look smoothing (eliminates mobile touch stair-stepping & mouse polling jitter)
+    const lookLambda = this.isMobile ? 28 : 44;
+    this.localYaw = THREE.MathUtils.damp(this.localYaw, this.targetYaw, lookLambda, dt);
+    this.localPitch = THREE.MathUtils.damp(this.localPitch, this.targetPitch, lookLambda, dt);
+
+    // 1. Update Pooled VFX (tracers, muzzle flash sprite, impact sparks — zero GC!)
     if (this.muzzleFlashTimer > 0) {
       this.muzzleFlashTimer -= dt;
-      if (this.muzzleFlashTimer <= 0) this.muzzleLight.intensity = 0;
+      if (this.muzzleFlashTimer <= 0) {
+        this.muzzleFlashSprite.visible = false;
+      } else {
+        this.muzzleFlashMat.opacity = this.muzzleFlashTimer / 0.065;
+      }
     }
 
     for (let i = 0; i < this.tracerPool.length; i++) {
