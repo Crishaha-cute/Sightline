@@ -486,9 +486,17 @@ export class SniperGameEngine {
   }
 
   public triggerAimToggle(): void {
-    if (this.mode === 'menu' || this.paused || !this.localAlive || this.localReloading) return;
-    this.aiming = !this.aiming;
-    this.zoomLevel = this.aiming ? this.preferredZoom : 0;
+    if (this.mode === 'menu' || this.paused || !this.localAlive) return;
+    if (this.aiming) {
+      this.aiming = false;
+      this.zoomLevel = 0;
+      this.sound.playScopeToggle(0);
+      this.emitHudNow();
+      return;
+    }
+    if (this.localReloading) return;
+    this.aiming = true;
+    this.zoomLevel = this.preferredZoom;
     this.sound.playScopeToggle(this.zoomLevel);
     this.emitHudNow();
   }
@@ -1156,8 +1164,8 @@ export class SniperGameEngine {
     const jump = this.jumpQueued && !this.paused;
     this.jumpQueued = false;
 
-    // Auto-stand if player jumps or starts sprinting forward
-    if (jump || (rawSprint && this.crouching)) {
+    // Stand up on jump; otherwise crouch stays toggled until C / CRCH is pressed again
+    if (jump && this.crouching) {
       this.crouching = false;
     }
     const sprint = rawSprint && !this.crouching;
@@ -1618,21 +1626,7 @@ export class SniperGameEngine {
     if (e.button === 0) {
       this.triggerShoot();
     } else if (e.button === 2) {
-      if (this.localAlive && !this.localReloading) {
-        this.aiming = true;
-        this.zoomLevel = this.preferredZoom;
-        this.sound.playScopeToggle(this.zoomLevel);
-        this.emitHudNow();
-      }
-    }
-  };
-
-  private onMouseUp = (e: MouseEvent): void => {
-    if (e.button === 2 && this.aiming && !this.settings.showMobileControls) {
-      this.aiming = false;
-      this.zoomLevel = 0;
-      this.sound.playScopeToggle(0);
-      this.emitHudNow();
+      this.triggerAimToggle();
     }
   };
 
@@ -1663,7 +1657,6 @@ export class SniperGameEngine {
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
     document.addEventListener('mousemove', this.onMouseMove);
     this.renderer.domElement.addEventListener('mousedown', this.onMouseDown);
-    window.addEventListener('mouseup', this.onMouseUp);
     window.addEventListener('wheel', this.onWheel, { passive: false });
     this.renderer.domElement.addEventListener('contextmenu', this.onContextMenu);
   }
@@ -1676,7 +1669,6 @@ export class SniperGameEngine {
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
     document.removeEventListener('mousemove', this.onMouseMove);
     this.renderer.domElement.removeEventListener('mousedown', this.onMouseDown);
-    window.removeEventListener('mouseup', this.onMouseUp);
     window.removeEventListener('wheel', this.onWheel);
     this.renderer.domElement.removeEventListener('contextmenu', this.onContextMenu);
   }
