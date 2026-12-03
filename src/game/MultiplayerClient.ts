@@ -205,7 +205,7 @@ export class MultiplayerClient {
 
   public sendInput(input: PlayerInputState): void {
     if (this.socket.connected) {
-      this.socket.volatile.emit('player:input', input);
+      this.socket.emit('player:input', input);
     }
   }
 

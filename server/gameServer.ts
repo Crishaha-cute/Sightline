@@ -66,6 +66,7 @@ interface ServerPlayer {
   shotsHit: number;
   lastProcessedSeq: number;
   lastInputAt: number;
+  inputTimeBudgetSec: number;
 }
 
 interface ServerRoom {
@@ -301,6 +302,7 @@ export class GameServer {
       shotsHit: 0,
       lastProcessedSeq: 0,
       lastInputAt: Date.now(),
+      inputTimeBudgetSec: 0.25,
     };
   }
 
@@ -378,9 +380,9 @@ export class GameServer {
         x: Math.round(p.x * 1000) / 1000,
         y: Math.round(p.y * 1000) / 1000,
         z: Math.round(p.z * 1000) / 1000,
-        vx: Math.round(p.vx * 100) / 100,
-        vy: Math.round(p.vy * 100) / 100,
-        vz: Math.round(p.vz * 100) / 100,
+        vx: Math.round(p.vx * 1000) / 1000,
+        vy: Math.round(p.vy * 1000) / 1000,
+        vz: Math.round(p.vz * 1000) / 1000,
         yaw: Math.round(p.yaw * 10000) / 10000,
         pitch: Math.round(p.pitch * 10000) / 10000,
         hp: p.hp,
@@ -1042,9 +1044,10 @@ export class GameServer {
         if (!player || !player.alive) return;
 
         const now = Date.now();
-        // Throttle abusive input floods (> 90 packets/sec)
-        const elapsedSec = Math.min(0.05, Math.max(0.008, (now - player.lastInputAt) / 1000));
+        // Refill anti-speedhack input time budget smoothly (absorbs real-world network packet bursts cleanly)
+        const wallDeltaSec = Math.min(0.25, Math.max(0, (now - player.lastInputAt) / 1000));
         player.lastInputAt = now;
+        player.inputTimeBudgetSec = Math.min(0.28, player.inputTimeBudgetSec + wallDeltaSec * 1.08);
 
         const seq = typeof input?.seq === 'number' && Number.isFinite(input.seq) ? Math.floor(input.seq) : player.lastProcessedSeq;
         if (seq < player.lastProcessedSeq) return;
@@ -1081,7 +1084,10 @@ export class GameServer {
         if (jump && player.grounded) {
           player.crouching = false;
         }
-        const dt = Math.min(clampFinite(input?.dt, 0.005, 0.05, elapsedSec), 0.05);
+        const requestedDt = clampFinite(input?.dt, 0.005, 0.05, 1 / 30);
+        const dt = Math.min(requestedDt, player.inputTimeBudgetSec);
+        if (dt < 0.001) return;
+        player.inputTimeBudgetSec = Math.max(0, player.inputTimeBudgetSec - dt);
 
         player.sprinting = sprint;
 
@@ -1345,9 +1351,12 @@ export class GameServer {
   }
 
   private startLoops(): void {
-    // 20 Hz authoritative game tick & snapshot broadcast
+    // 30 Hz authoritative game tick & snapshot broadcast for silky remote interpolation
+    let lastTickAt = Date.now();
     this.tickTimer = setInterval(() => {
       const now = Date.now();
+      const tickDt = Math.min(0.1, Math.max(0.01, (now - lastTickAt) / 1000));
+      lastTickAt = now;
       for (const room of this.rooms.values()) {
         if (room.phase === 'countdown') {
           if (now >= room.countdownEndsAt) {
@@ -1388,7 +1397,7 @@ export class GameServer {
                 room.safeZoneShrinking = true;
                 room.safeZoneRadius = Math.max(
                   SAFE_ZONE_MIN_RADIUS,
-                  room.safeZoneRadius - SAFE_ZONE_SHRINK_RATE_MPS * 0.05,
+                  room.safeZoneRadius - SAFE_ZONE_SHRINK_RATE_MPS * tickDt,
                 );
               }
 
@@ -1459,7 +1468,7 @@ export class GameServer {
                 room.vantageContested = false;
                 room.vantageHolderId = holder.id;
                 room.vantageHolderName = holder.name;
-                holder.vantageAccum += 0.05;
+                holder.vantageAccum += tickDt;
                 if (holder.vantageAccum >= 1) {
                   const pts = Math.floor(holder.vantageAccum);
                   holder.vantageAccum -= pts;
@@ -1490,7 +1499,7 @@ export class GameServer {
           this.io.to(room.code).emit('game:world', this.serializeWorld(room));
         }
       }
-    }, 50);
+    }, 33);
 
     // Periodic expired/inactive room sweep (every 30s)
     this.cleanupTimer = setInterval(() => {

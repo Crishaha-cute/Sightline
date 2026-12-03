@@ -69,13 +69,26 @@ export interface EngineCallbacks {
   onLoadProgress?: (percent: number, label: string) => void;
 }
 
+interface RemoteSnapshotSample {
+  time: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  yaw: number;
+  pitch: number;
+  crouching: boolean;
+  lean: number;
+}
+
 interface RemoteVisual {
   rig: OperatorRig;
-  targetPos: THREE.Vector3;
+  samples: RemoteSnapshotSample[];
   currentPos: THREE.Vector3;
-  targetYaw: number;
+  prevPos: THREE.Vector3;
   currentYaw: number;
-  targetPitch: number;
   currentPitch: number;
   currentCrouch: number;
   currentLean: number;
@@ -83,6 +96,11 @@ interface RemoteVisual {
   stridePhase: number;
   state: PlayerNetState;
 }
+
+const FIXED_SIM_DT = 1 / 30;
+const REMOTE_INTERP_DELAY_MS = 85;
+const MAX_REMOTE_EXTRAPOLATION_MS = 120;
+const MAX_PENDING_INPUTS = 90;
 
 interface PooledTracer {
   line: THREE.Mesh;
@@ -173,6 +191,13 @@ export class SniperGameEngine {
   private localColor = '#E5A024';
   private localRig: OperatorRig | null = null;
   private localBody: PhysicsBody = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, grounded: true };
+  private prevLocalBody: PhysicsBody = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, grounded: true };
+  private renderLocalPos = new THREE.Vector3();
+  private predErrorOffset = new THREE.Vector3();
+  private fixedSimAccum = 0;
+  private pendingInputs: PlayerInputState[] = [];
+  private localInitializedFromServer = false;
+  private serverTimeOffsetMs: number | null = null;
   private localYaw = 0;
   private localPitch = 0;
   private targetYaw = 0;
@@ -224,7 +249,6 @@ export class SniperGameEngine {
   private mobileMoveY = 0;
   private mobileSprint = false;
   private inputSeq = 0;
-  private inputSendAccum = 0;
   private hudEmitAccum = 0;
 
   // Remote multiplayer actors
@@ -499,6 +523,13 @@ export class SniperGameEngine {
     this.heldKeys.clear();
     this.mobileMoveX = 0;
     this.mobileMoveY = 0;
+    this.jumpQueued = false;
+    this.pendingInputs = [];
+    this.fixedSimAccum = 0;
+    this.predErrorOffset.set(0, 0, 0);
+    this.serverTimeOffsetMs = null;
+    this.localInitializedFromServer = false;
+    this.inputSeq = 0;
 
     if (options?.mapId && options.mapId !== this.currentMapId) {
       this.loadMap(options.mapId);
@@ -537,6 +568,8 @@ export class SniperGameEngine {
         vz: 0,
         grounded: true,
       };
+      this.prevLocalBody = { ...this.localBody };
+      this.renderLocalPos.set(this.localBody.x, this.localBody.y, this.localBody.z);
       this.localYaw = sp.yaw;
       this.localPitch = 0;
       this.targetYaw = sp.yaw;
@@ -738,12 +771,21 @@ export class SniperGameEngine {
   }
 
   /**
-   * Apply authoritative server WorldSnapshot (reconcile local player, interpolate remote players).
+   * Apply authoritative server WorldSnapshot (input-replay local reconciliation + buffered remote interpolation).
    */
   public applyWorldSnapshot(snapshot: WorldSnapshot): void {
     if (this.mode !== 'multiplayer') return;
     this.matchPhase = snapshot.phase;
     this.latestModeState = snapshot.modeState ?? null;
+
+    // Track monotonic server-to-local clock offset (smoothly filters network arrival jitter)
+    const nowMs = performance.now();
+    const measuredOffset = nowMs - snapshot.serverTime;
+    if (this.serverTimeOffsetMs === null || Math.abs(measuredOffset - this.serverTimeOffsetMs) > 450) {
+      this.serverTimeOffsetMs = measuredOffset;
+    } else {
+      this.serverTimeOffsetMs += (measuredOffset - this.serverTimeOffsetMs) * 0.06;
+    }
 
     const seenIds = new Set<string>();
 
@@ -771,35 +813,124 @@ export class SniperGameEngine {
           this.zoomLevel = 0;
         }
 
-        // Silky client prediction reconciliation: avoid rubber-banding on normal 50-120ms internet RTT
-        const distErr = Math.hypot(ps.x - this.localBody.x, ps.y - this.localBody.y, ps.z - this.localBody.z);
-        if (!wasAlive && ps.alive) {
-          // Fresh respawn
-          this.localBody.x = ps.x;
-          this.localBody.y = ps.y;
-          this.localBody.z = ps.z;
-          this.localBody.vx = 0;
-          this.localBody.vy = 0;
-          this.localBody.vz = 0;
+        const isFirstInit = !this.localInitializedFromServer;
+        const justRespawned = !wasAlive && ps.alive;
+
+        if (isFirstInit || justRespawned) {
+          // Clean snap on initial match spawn or respawn
+          this.localInitializedFromServer = true;
+          this.localBody = {
+            x: ps.x,
+            y: ps.y,
+            z: ps.z,
+            vx: ps.vx,
+            vy: ps.vy,
+            vz: ps.vz,
+            grounded: ps.grounded,
+          };
+          this.prevLocalBody = { ...this.localBody };
+          this.renderLocalPos.set(ps.x, ps.y, ps.z);
+          this.predErrorOffset.set(0, 0, 0);
+          this.pendingInputs = [];
+          this.fixedSimAccum = 0;
           this.localYaw = ps.yaw;
           this.localPitch = 0;
           this.targetYaw = ps.yaw;
           this.targetPitch = 0;
           this.crouching = false;
           this.targetLean = 0;
-        } else if (distErr > 4.2 || snapshot.phase === 'countdown') {
+          continue;
+        }
+
+        if (snapshot.phase === 'countdown') {
           this.localBody.x = ps.x;
           this.localBody.y = ps.y;
           this.localBody.z = ps.z;
-        } else if (distErr > 0.85) {
-          this.localBody.x = THREE.MathUtils.lerp(this.localBody.x, ps.x, 0.12);
-          this.localBody.y = THREE.MathUtils.lerp(this.localBody.y, ps.y, 0.18);
-          this.localBody.z = THREE.MathUtils.lerp(this.localBody.z, ps.z, 0.12);
+          this.localBody.vx = 0;
+          this.localBody.vy = 0;
+          this.localBody.vz = 0;
+          this.localBody.grounded = ps.grounded;
+          this.prevLocalBody = { ...this.localBody };
+          this.renderLocalPos.set(ps.x, ps.y, ps.z);
+          this.predErrorOffset.set(0, 0, 0);
+          this.pendingInputs = [];
+          continue;
+        }
+
+        // True Client-Side Prediction Reconciliation:
+        // 1. Discard inputs the server has already processed
+        if (this.pendingInputs.length > 0 && ps.lastProcessedSeq > 0) {
+          let keepFrom = 0;
+          while (
+            keepFrom < this.pendingInputs.length &&
+            this.pendingInputs[keepFrom].seq <= ps.lastProcessedSeq
+          ) {
+            keepFrom++;
+          }
+          if (keepFrom > 0) {
+            this.pendingInputs.splice(0, keepFrom);
+          }
+        }
+
+        // 2. Re-simulate from server's authoritative state across unacknowledged inputs
+        const reconciled: PhysicsBody = {
+          x: ps.x,
+          y: ps.y,
+          z: ps.z,
+          vx: ps.vx,
+          vy: ps.vy,
+          vz: ps.vz,
+          grounded: ps.grounded,
+        };
+        for (let i = 0; i < this.pendingInputs.length; i++) {
+          const cmd = this.pendingInputs[i];
+          stepPlayerPhysics(reconciled, cmd, this.currentMap, cmd.dt);
+        }
+
+        const dx = reconciled.x - this.localBody.x;
+        const dy = reconciled.y - this.localBody.y;
+        const dz = reconciled.z - this.localBody.z;
+        const err = Math.hypot(dx, dy, dz);
+
+        if (err > 4.0) {
+          // Large authoritative warp (e.g. Elimination round reset) -> crisp snap
+          this.localBody = reconciled;
+          this.prevLocalBody = { ...reconciled };
+          this.renderLocalPos.set(reconciled.x, reconciled.y, reconciled.z);
+          this.predErrorOffset.set(0, 0, 0);
+          this.pendingInputs = [];
+        } else if (err > 0.025) {
+          // Absorb rare minor correction into visual offset & decay smoothly (zero camera stutter!)
+          this.predErrorOffset.x += this.localBody.x - reconciled.x;
+          this.predErrorOffset.y += this.localBody.y - reconciled.y;
+          this.predErrorOffset.z += this.localBody.z - reconciled.z;
+          const offsetLen = this.predErrorOffset.length();
+          if (offsetLen > 1.5) {
+            this.predErrorOffset.multiplyScalar(1.5 / offsetLen);
+          }
+          this.prevLocalBody.x += dx;
+          this.prevLocalBody.y += dy;
+          this.prevLocalBody.z += dz;
+          this.localBody = reconciled;
         }
         continue;
       }
 
-      // Remote player visual sync
+      // Remote player timestamped snapshot buffering
+      const sample: RemoteSnapshotSample = {
+        time: snapshot.serverTime,
+        x: ps.x,
+        y: ps.y,
+        z: ps.z,
+        vx: ps.vx,
+        vy: ps.vy,
+        vz: ps.vz,
+        yaw: ps.yaw,
+        pitch: ps.pitch,
+        crouching: ps.crouching,
+        lean: ps.lean ?? 0,
+      };
+
       let rv = this.remoteVisuals.get(ps.id);
       if (!rv) {
         const rig = createOperatorRig(ps.name, ps.color, this.materials);
@@ -807,11 +938,10 @@ export class SniperGameEngine {
         this.scene.add(rig.root);
         rv = {
           rig,
-          targetPos: new THREE.Vector3(ps.x, ps.y, ps.z),
+          samples: [sample],
           currentPos: new THREE.Vector3(ps.x, ps.y, ps.z),
-          targetYaw: ps.yaw,
+          prevPos: new THREE.Vector3(ps.x, ps.y, ps.z),
           currentYaw: ps.yaw,
-          targetPitch: ps.pitch,
           currentPitch: ps.pitch,
           currentCrouch: ps.crouching ? 1 : 0,
           currentLean: ps.lean ?? 0,
@@ -821,14 +951,25 @@ export class SniperGameEngine {
         };
         this.remoteVisuals.set(ps.id, rv);
       } else {
-        // Snap if remote player just respawned far away
-        if (!rv.state.alive && ps.alive) {
+        const lastSample = rv.samples[rv.samples.length - 1];
+        const jumpDist = lastSample
+          ? Math.hypot(ps.x - lastSample.x, ps.y - lastSample.y, ps.z - lastSample.z)
+          : 0;
+        const teleported = (!rv.state.alive && ps.alive) || jumpDist > 8;
+
+        if (teleported) {
+          rv.samples = [sample];
           rv.currentPos.set(ps.x, ps.y, ps.z);
+          rv.prevPos.set(ps.x, ps.y, ps.z);
+          rv.currentYaw = ps.yaw;
+          rv.currentPitch = ps.pitch;
+          rv.speed = 0;
+        } else if (!lastSample || sample.time > lastSample.time) {
+          rv.samples.push(sample);
+          if (rv.samples.length > 16) {
+            rv.samples.shift();
+          }
         }
-        rv.targetPos.set(ps.x, ps.y, ps.z);
-        rv.targetYaw = ps.yaw;
-        rv.targetPitch = ps.pitch;
-        rv.speed = Math.hypot(ps.vx, ps.vz);
         rv.state = ps;
       }
     }
@@ -1022,9 +1163,9 @@ export class SniperGameEngine {
 
   private computeReticleAimDirection(): Vec3 {
     const eye: Vec3 = getPlayerEyePosition({
-      x: this.localBody.x,
-      y: this.localBody.y,
-      z: this.localBody.z,
+      x: this.renderLocalPos.x,
+      y: this.renderLocalPos.y,
+      z: this.renderLocalPos.z,
       yaw: this.localYaw,
       crouching: this.crouching,
       lean: this.targetLean,
@@ -1447,18 +1588,10 @@ export class SniperGameEngine {
       }
     }
 
-    // 4. Local Player Physics Prediction, Stance & Input Streaming
+    // 4. Local Player Physics Prediction, Stance & Deterministic Fixed-Step Input Streaming
     const { forward, right, sprint: rawSprint } = this.paused
       ? { forward: 0, right: 0, sprint: false }
       : this.getForwardStrafeInput();
-    const jump = this.jumpQueued && !this.paused;
-    this.jumpQueued = false;
-
-    // Stand up on jump; otherwise crouch stays toggled until C / CRCH is pressed again
-    if (jump && this.crouching) {
-      this.crouching = false;
-    }
-    const sprint = rawSprint && !this.crouching;
 
     // Reset lean if eliminated; otherwise Q / E stays toggled until pressed again
     if (!this.localAlive) {
@@ -1470,55 +1603,110 @@ export class SniperGameEngine {
     this.currentLean = THREE.MathUtils.damp(this.currentLean, this.targetLean, 14, dt);
 
     const canMove = this.localAlive && (this.mode === 'practice' || this.matchPhase === 'playing');
-    if (canMove) {
-      stepPlayerPhysics(
-        this.localBody,
-        { forward, right, jump, sprint, aiming: this.aiming, crouching: this.crouching, yaw: this.localYaw },
-        this.currentMap,
-        dt,
-      );
+    let sprintActive = rawSprint && !this.crouching;
 
-      // Subtle tactical footsteps (quieter/slower cadence when crouched)
-      const horizSpeed = Math.hypot(this.localBody.vx, this.localBody.vz);
-      if (this.localBody.grounded && horizSpeed > 1.2) {
-        this.localStridePhase += dt * horizSpeed * 1.45;
-        this.footstepAccum += dt * (sprint ? 2.8 : this.crouching ? 1.15 : 1.9);
-        if (this.footstepAccum >= 1) {
-          this.footstepAccum = 0;
-          this.sound.playFootstep(sprint);
-        }
-      } else {
-        this.localStridePhase = THREE.MathUtils.damp(this.localStridePhase, 0, 10, dt);
-      }
-    }
-
-    // Stream movement & stance input to authoritative multiplayer server (~33Hz)
     if (this.mode === 'multiplayer') {
-      this.inputSendAccum += dt;
-      if (this.inputSendAccum >= 0.03) {
+      // Deterministic 30Hz fixed-step physics (matches server stepPlayerPhysics 1:1)
+      // + sub-frame render interpolation for buttery 60/120Hz visuals!
+      this.fixedSimAccum = Math.min(this.fixedSimAccum + dt, FIXED_SIM_DT * 4);
+
+      while (this.fixedSimAccum >= FIXED_SIM_DT) {
+        const stepJump = this.jumpQueued && !this.paused;
+        this.jumpQueued = false;
+
+        if (stepJump && this.crouching) {
+          this.crouching = false;
+        }
+        sprintActive = rawSprint && !this.crouching;
+
+        this.prevLocalBody.x = this.localBody.x;
+        this.prevLocalBody.y = this.localBody.y;
+        this.prevLocalBody.z = this.localBody.z;
+        this.prevLocalBody.vx = this.localBody.vx;
+        this.prevLocalBody.vy = this.localBody.vy;
+        this.prevLocalBody.vz = this.localBody.vz;
+        this.prevLocalBody.grounded = this.localBody.grounded;
+
         this.inputSeq += 1;
-        this.callbacks.onSendInput({
+        const cmd: PlayerInputState = {
           seq: this.inputSeq,
           forward: canMove ? forward : 0,
           right: canMove ? right : 0,
-          jump: canMove && jump,
-          sprint: canMove && sprint,
+          jump: canMove && stepJump,
+          sprint: canMove && sprintActive,
           crouching: this.crouching,
           lean: this.targetLean,
           aiming: this.aiming,
           zoomLevel: this.zoomLevel,
           yaw: this.localYaw,
           pitch: this.localPitch,
-          dt: Math.min(0.05, this.inputSendAccum),
-        });
-        this.inputSendAccum = 0;
+          dt: FIXED_SIM_DT,
+        };
+
+        if (canMove) {
+          stepPlayerPhysics(this.localBody, cmd, this.currentMap, FIXED_SIM_DT);
+          this.pendingInputs.push(cmd);
+          if (this.pendingInputs.length > MAX_PENDING_INPUTS) {
+            this.pendingInputs.shift();
+          }
+        }
+
+        this.callbacks.onSendInput(cmd);
+        this.fixedSimAccum -= FIXED_SIM_DT;
+      }
+
+      // Smoothly decay any minor server reconciliation offset
+      const errDecay = Math.exp(-16 * dt);
+      this.predErrorOffset.multiplyScalar(errDecay);
+      if (this.predErrorOffset.lengthSq() < 1e-6) {
+        this.predErrorOffset.set(0, 0, 0);
+      }
+
+      // Sub-frame linear interpolation between prevLocalBody and localBody
+      const alpha = canMove ? Math.max(0, Math.min(1, this.fixedSimAccum / FIXED_SIM_DT)) : 1;
+      this.renderLocalPos.set(
+        THREE.MathUtils.lerp(this.prevLocalBody.x, this.localBody.x, alpha) + this.predErrorOffset.x,
+        THREE.MathUtils.lerp(this.prevLocalBody.y, this.localBody.y, alpha) + this.predErrorOffset.y,
+        THREE.MathUtils.lerp(this.prevLocalBody.z, this.localBody.z, alpha) + this.predErrorOffset.z,
+      );
+    } else {
+      const jump = this.jumpQueued && !this.paused;
+      this.jumpQueued = false;
+      if (jump && this.crouching) {
+        this.crouching = false;
+      }
+      sprintActive = rawSprint && !this.crouching;
+
+      if (canMove) {
+        stepPlayerPhysics(
+          this.localBody,
+          { forward, right, jump, sprint: sprintActive, aiming: this.aiming, crouching: this.crouching, yaw: this.localYaw },
+          this.currentMap,
+          dt,
+        );
+      }
+      this.renderLocalPos.set(this.localBody.x, this.localBody.y, this.localBody.z);
+    }
+
+    // Subtle tactical footsteps (quieter/slower cadence when crouched)
+    if (canMove) {
+      const horizSpeed = Math.hypot(this.localBody.vx, this.localBody.vz);
+      if (this.localBody.grounded && horizSpeed > 1.2) {
+        this.localStridePhase += dt * horizSpeed * 1.45;
+        this.footstepAccum += dt * (sprintActive ? 2.8 : this.crouching ? 1.15 : 1.9);
+        if (this.footstepAccum >= 1) {
+          this.footstepAccum = 0;
+          this.sound.playFootstep(sprintActive);
+        }
+      } else {
+        this.localStridePhase = THREE.MathUtils.damp(this.localStridePhase, 0, 10, dt);
       }
     }
 
     // 5. Animate Local Operator Rig (Crouch squat + Q/E lateral lean + stride)
     if (this.localRig) {
       this.localRig.root.visible = this.localAlive && !this.aiming;
-      this.localRig.root.position.set(this.localBody.x, this.localBody.y, this.localBody.z);
+      this.localRig.root.position.copy(this.renderLocalPos);
       this.localRig.root.rotation.y = this.localYaw;
 
       const c = this.currentCrouch;
@@ -1548,23 +1736,94 @@ export class SniperGameEngine {
       this.localRig.rifleGroup.rotation.z = reloadTilt * 0.45;
     }
 
-    // 6. Interpolate Remote Operators (including live crouch & Q/E lean)
+    // 6. Timestamped Snapshot Interpolation for Remote Operators (zero stop-start jitter!)
+    const renderServerTime =
+      (this.serverTimeOffsetMs !== null ? nowMs - this.serverTimeOffsetMs : Date.now()) -
+      REMOTE_INTERP_DELAY_MS;
+    const smoothFollow = 1 - Math.exp(-26 * dt);
+
     for (const rv of this.remoteVisuals.values()) {
       const alive = rv.state.alive;
       rv.rig.root.visible = alive;
       if (!alive) continue;
 
-      const lerpFactor = 1 - Math.exp(-14 * dt);
-      rv.currentPos.lerp(rv.targetPos, lerpFactor);
+      const samples = rv.samples;
+      if (samples.length > 0) {
+        let tx = rv.currentPos.x;
+        let ty = rv.currentPos.y;
+        let tz = rv.currentPos.z;
+        let tYaw = rv.currentYaw;
+        let tPitch = rv.currentPitch;
+        let tCrouch = rv.state.crouching ? 1 : 0;
+        let tLean = rv.state.lean ?? 0;
 
-      // Shortest-angle yaw interpolation
-      let dyaw = rv.targetYaw - rv.currentYaw;
-      while (dyaw > Math.PI) dyaw -= Math.PI * 2;
-      while (dyaw < -Math.PI) dyaw += Math.PI * 2;
-      rv.currentYaw += dyaw * lerpFactor;
-      rv.currentPitch = THREE.MathUtils.lerp(rv.currentPitch, rv.targetPitch, lerpFactor);
-      rv.currentCrouch = THREE.MathUtils.damp(rv.currentCrouch, rv.state.crouching ? 1 : 0, 14, dt);
-      rv.currentLean = THREE.MathUtils.damp(rv.currentLean, rv.state.lean ?? 0, 14, dt);
+        if (samples.length === 1 || renderServerTime <= samples[0].time) {
+          const s = samples[0];
+          tx = s.x;
+          ty = s.y;
+          tz = s.z;
+          tYaw = s.yaw;
+          tPitch = s.pitch;
+          tCrouch = s.crouching ? 1 : 0;
+          tLean = s.lean;
+        } else {
+          const last = samples[samples.length - 1];
+          if (renderServerTime >= last.time) {
+            // Brief smooth velocity extrapolation absorbs transient packet spikes without freezing
+            const extrapSec = Math.min(MAX_REMOTE_EXTRAPOLATION_MS, renderServerTime - last.time) / 1000;
+            tx = last.x + last.vx * extrapSec;
+            ty = last.y + last.vy * extrapSec;
+            tz = last.z + last.vz * extrapSec;
+            tYaw = last.yaw;
+            tPitch = last.pitch;
+            tCrouch = last.crouching ? 1 : 0;
+            tLean = last.lean;
+          } else {
+            // Find exact bracketing snapshots [s0, s1] around renderServerTime
+            let idx = 0;
+            while (idx < samples.length - 2 && samples[idx + 1].time < renderServerTime) {
+              idx++;
+            }
+            const s0 = samples[idx];
+            const s1 = samples[idx + 1];
+            const span = Math.max(1, s1.time - s0.time);
+            const t = Math.max(0, Math.min(1, (renderServerTime - s0.time) / span));
+
+            tx = s0.x + (s1.x - s0.x) * t;
+            ty = s0.y + (s1.y - s0.y) * t;
+            tz = s0.z + (s1.z - s0.z) * t;
+
+            let dy = s1.yaw - s0.yaw;
+            while (dy > Math.PI) dy -= Math.PI * 2;
+            while (dy < -Math.PI) dy += Math.PI * 2;
+            tYaw = s0.yaw + dy * t;
+            tPitch = s0.pitch + (s1.pitch - s0.pitch) * t;
+            tCrouch = (s0.crouching ? 1 : 0) + ((s1.crouching ? 1 : 0) - (s0.crouching ? 1 : 0)) * t;
+            tLean = s0.lean + (s1.lean - s0.lean) * t;
+
+            // Prune consumed snapshots older than s0
+            if (idx > 1) {
+              samples.splice(0, idx - 1);
+            }
+          }
+        }
+
+        rv.prevPos.copy(rv.currentPos);
+        _vA.set(tx, ty, tz);
+        rv.currentPos.lerp(_vA, smoothFollow);
+
+        let dyaw = tYaw - rv.currentYaw;
+        while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+        while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+        rv.currentYaw += dyaw * smoothFollow;
+        rv.currentPitch = THREE.MathUtils.lerp(rv.currentPitch, tPitch, smoothFollow);
+        rv.currentCrouch = THREE.MathUtils.damp(rv.currentCrouch, tCrouch, 16, dt);
+        rv.currentLean = THREE.MathUtils.damp(rv.currentLean, tLean, 16, dt);
+
+        const instSpeed =
+          Math.hypot(rv.currentPos.x - rv.prevPos.x, rv.currentPos.z - rv.prevPos.z) / Math.max(dt, 0.004);
+        rv.speed = THREE.MathUtils.damp(rv.speed, Math.min(instSpeed, 12), 14, dt);
+      }
 
       const rc = rv.currentCrouch;
       const rl = rv.currentLean;
@@ -1680,12 +1939,12 @@ export class SniperGameEngine {
     let leanShift = this.currentLean * SNIPER_CONFIG.leanOffset;
 
     // Prevent leaning eye/camera into a solid wall
-    const centerEyeY = this.localBody.y + baseEyeH - Math.abs(this.currentLean) * 0.08;
+    const centerEyeY = this.renderLocalPos.y + baseEyeH - Math.abs(this.currentLean) * 0.08;
     if (Math.abs(leanShift) > 0.03) {
       const sign = Math.sign(leanShift);
       const leanWallHit = raycastWorld(
         this.currentMap,
-        { x: this.localBody.x, y: centerEyeY, z: this.localBody.z },
+        { x: this.renderLocalPos.x, y: centerEyeY, z: this.renderLocalPos.z },
         { x: leanRightX * sign, y: 0, z: leanRightZ * sign },
         Math.abs(leanShift) + 0.24,
       );
@@ -1694,9 +1953,9 @@ export class SniperGameEngine {
       }
     }
 
-    const eyeX = this.localBody.x + leanRightX * leanShift;
+    const eyeX = this.renderLocalPos.x + leanRightX * leanShift;
     const eyeY = centerEyeY;
-    const eyeZ = this.localBody.z + leanRightZ * leanShift;
+    const eyeZ = this.renderLocalPos.z + leanRightZ * leanShift;
 
     if (!this.localAlive) {
       // Elevated spectator orbit over elimination spot while waiting for respawn

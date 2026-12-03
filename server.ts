@@ -22,6 +22,7 @@ async function startServer(): Promise<void> {
   const io = new SocketIOServer(httpServer, {
     path: '/socket.io',
     transports: ['websocket', 'polling'],
+    perMessageDeflate: false,
     pingInterval: 10000,
     pingTimeout: 15000,
     maxHttpBufferSize: 16 * 1024,
