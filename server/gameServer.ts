@@ -4,6 +4,7 @@ import { getMapById, groundHeightAt } from '../src/shared/maps.ts';
 import { getPlayerEyePosition, raycastPlayers, raycastWorld, stepPlayerPhysics } from '../src/shared/physics.ts';
 import {
   DEFAULT_ROOM_SETTINGS,
+  KNIFE_CONFIG,
   OPERATOR_ACCENT_COLORS,
   ROOM_LIMITS,
   SNIPER_CONFIG,
@@ -23,6 +24,7 @@ import {
   type RoomSnapshot,
   type ShotBroadcast,
   type Vec3,
+  type WeaponId,
   type WorldSnapshot,
   type ZoomLevel,
 } from '../src/shared/types.ts';
@@ -47,6 +49,7 @@ interface ServerPlayer {
   lean: number;
   aiming: boolean;
   zoomLevel: ZoomLevel;
+  weapon: WeaponId;
   hp: number;
   alive: boolean;
   respawnAt: number;
@@ -283,6 +286,7 @@ export class GameServer {
       lean: 0,
       aiming: false,
       zoomLevel: 0,
+      weapon: 'sniper',
       hp: SNIPER_CONFIG.maxHealth,
       alive: true,
       respawnAt: 0,
@@ -407,6 +411,7 @@ export class GameServer {
         sprinting: p.sprinting,
         crouching: p.crouching,
         lean: Math.round(p.lean * 100) / 100,
+        weapon: p.weapon,
       });
     }
 
@@ -482,6 +487,7 @@ export class GameServer {
     p.lean = 0;
     p.aiming = false;
     p.zoomLevel = 0;
+    p.weapon = 'sniper';
     p.hp = SNIPER_CONFIG.maxHealth;
     p.alive = true;
     p.respawnAt = 0;
@@ -522,6 +528,7 @@ export class GameServer {
       p.lean = 0;
       p.aiming = false;
       p.zoomLevel = 0;
+      p.weapon = 'sniper';
       p.hp = SNIPER_CONFIG.maxHealth;
       p.alive = true;
       p.respawnAt = 0;
@@ -601,6 +608,7 @@ export class GameServer {
       p.lean = 0;
       p.aiming = false;
       p.zoomLevel = 0;
+      p.weapon = 'sniper';
       p.hp = SNIPER_CONFIG.maxHealth;
       p.alive = true;
       p.respawnAt = 0;
@@ -1058,7 +1066,16 @@ export class GameServer {
         player.yaw = yaw;
         player.pitch = pitch;
 
-        const aiming = Boolean(input?.aiming);
+        const weapon: WeaponId = input?.weapon === 'knife' ? 'knife' : 'sniper';
+        if (weapon !== player.weapon) {
+          player.weapon = weapon;
+          if (weapon === 'knife' && player.reloadingUntil > now) {
+            player.reloadingUntil = 0;
+            player.reloadStartedAt = 0;
+          }
+        }
+
+        const aiming = weapon === 'sniper' && Boolean(input?.aiming);
         const zoomRaw = clampFinite(input?.zoomLevel, 0, 3, 0);
         player.aiming = aiming;
         player.zoomLevel = (aiming ? Math.max(1, Math.round(zoomRaw)) : 0) as ZoomLevel;
@@ -1094,7 +1111,7 @@ export class GameServer {
         const map = getMapById(room.settings.mapId);
         stepPlayerPhysics(
           player,
-          { forward, right, jump, sprint, aiming, crouching: player.crouching, yaw },
+          { forward, right, jump, sprint, aiming, crouching: player.crouching, weapon: player.weapon, yaw },
           map,
           dt,
         );
@@ -1107,7 +1124,7 @@ export class GameServer {
         const room = this.rooms.get(code);
         if (!room || room.phase !== 'playing') return;
         const player = room.players.get(socket.id);
-        if (!player || !player.alive) return;
+        if (!player || !player.alive || player.weapon !== 'sniper') return;
 
         const now = Date.now();
         if (player.reloadingUntil > now) return;
@@ -1131,18 +1148,24 @@ export class GameServer {
         if (!shooter || !shooter.alive) return;
 
         const now = Date.now();
+        const isKnife = shooter.weapon === 'knife';
         const maxAmmo = this.getMaxAmmo(room);
         const reloadDur = this.getReloadDurationMs(room);
-        // Complete reload if finished
-        if (shooter.reloadingUntil > 0 && now >= shooter.reloadingUntil) {
-          shooter.ammo = maxAmmo;
-          shooter.reloadingUntil = 0;
-        }
 
-        // Enforce authoritative reload lock, ammo count, and sniper bolt-cycle fire rate
-        if (shooter.reloadingUntil > now) return;
-        if (shooter.ammo <= 0) return;
-        if (now - shooter.lastShotAt < SNIPER_CONFIG.fireCooldownMs - 80) return;
+        if (!isKnife) {
+          // Complete reload if finished
+          if (shooter.reloadingUntil > 0 && now >= shooter.reloadingUntil) {
+            shooter.ammo = maxAmmo;
+            shooter.reloadingUntil = 0;
+          }
+
+          // Enforce authoritative reload lock, ammo count, and sniper bolt-cycle fire rate
+          if (shooter.reloadingUntil > now) return;
+          if (shooter.ammo <= 0) return;
+          if (now - shooter.lastShotAt < SNIPER_CONFIG.fireCooldownMs - 80) return;
+        } else {
+          if (now - shooter.lastShotAt < KNIFE_CONFIG.cooldownMs - 60) return;
+        }
 
         // Validate direction vector strictly
         const dx = payload?.dir?.x;
@@ -1162,24 +1185,27 @@ export class GameServer {
         if (len < 0.001) return;
         const dir: Vec3 = { x: dx / len, y: dy / len, z: dz / len };
 
-        // Consume round & update cooldown
-        shooter.ammo -= 1;
+        // Update cooldown & stats (knife does not consume rifle ammo)
         shooter.lastShotAt = now;
         shooter.shotsFired += 1;
         room.lastActivityAt = now;
 
-        // Auto-start reload if magazine emptied (may be refunded immediately on One in the Chamber kill)
-        if (shooter.ammo === 0) {
-          shooter.reloadStartedAt = now + 350;
-          shooter.reloadingUntil = now + 350 + reloadDur;
+        if (!isKnife) {
+          shooter.ammo -= 1;
+          // Auto-start reload if magazine emptied (may be refunded immediately on One in the Chamber kill)
+          if (shooter.ammo === 0) {
+            shooter.reloadStartedAt = now + 350;
+            shooter.reloadingUntil = now + 350 + reloadDur;
+          }
         }
 
-        // Authoritative shot origin at shooter's crouched/leaned eye position (cannot shoot through walls)
+        // Authoritative origin at shooter's crouched/leaned eye position (cannot strike through walls)
         const origin: Vec3 = getPlayerEyePosition(shooter);
+        const maxAttackRange = isKnife ? KNIFE_CONFIG.maxRange : SNIPER_CONFIG.maxRange;
 
         const map = getMapById(room.settings.mapId);
-        const worldHit = raycastWorld(map, origin, dir, SNIPER_CONFIG.maxRange);
-        const maxPlayerDist = worldHit ? worldHit.distance : SNIPER_CONFIG.maxRange;
+        const worldHit = raycastWorld(map, origin, dir, maxAttackRange);
+        const maxPlayerDist = worldHit ? worldHit.distance : maxAttackRange;
 
         const targets = Array.from(room.players.values()).map((p) => ({
           id: p.id,
@@ -1193,14 +1219,44 @@ export class GameServer {
           spawnProtected: p.spawnProtectedUntil > now,
         }));
 
-        const playerHit = raycastPlayers(origin, dir, maxPlayerDist, shooter.id, targets);
+        let playerHit = raycastPlayers(origin, dir, maxPlayerDist, shooter.id, targets);
+
+        // Close-quarters melee slash cone fallback so knife strikes feel responsive against strafing opponents
+        if (!playerHit && isKnife) {
+          let bestDist = maxPlayerDist;
+          for (const t of targets) {
+            if (t.id === shooter.id || !t.alive) continue;
+            const chestY = t.y + (t.crouching ? 0.72 : 1.05);
+            const vx = t.x - origin.x;
+            const vy = chestY - origin.y;
+            const vz = t.z - origin.z;
+            const d = Math.hypot(vx, vy, vz);
+            if (d < 0.05 || d > bestDist) continue;
+            const invD = 1 / d;
+            const ndx = vx * invD;
+            const ndy = vy * invD;
+            const ndz = vz * invD;
+            const dot = ndx * dir.x + ndy * dir.y + ndz * dir.z;
+            if (dot < 0.78) continue;
+            // Ensure no wall blocks the slash path
+            const blocked = raycastWorld(map, origin, { x: ndx, y: ndy, z: ndz }, d - 0.15);
+            if (blocked) continue;
+            bestDist = d;
+            playerHit = {
+              targetId: t.id,
+              hitPart: 'body',
+              distance: d,
+              point: { x: t.x, y: chestY, z: t.z },
+            };
+          }
+        }
 
         let endPoint: Vec3 = worldHit
           ? worldHit.point
           : {
-              x: origin.x + dir.x * SNIPER_CONFIG.maxRange,
-              y: origin.y + dir.y * SNIPER_CONFIG.maxRange,
-              z: origin.z + dir.z * SNIPER_CONFIG.maxRange,
+              x: origin.x + dir.x * maxAttackRange,
+              y: origin.y + dir.y * maxAttackRange,
+              z: origin.z + dir.z * maxAttackRange,
             };
         let hitType: ShotBroadcast['hitType'] = worldHit ? 'world' : 'none';
         let hitTargetId: string | undefined;
@@ -1218,9 +1274,13 @@ export class GameServer {
               const damage =
                 room.settings.gameMode === 'one_in_chamber'
                   ? SNIPER_CONFIG.maxHealth
-                  : isHeadshot
-                    ? room.settings.headshotDamage
-                    : room.settings.bodyDamage;
+                  : isKnife
+                    ? isHeadshot
+                      ? KNIFE_CONFIG.headDamage
+                      : KNIFE_CONFIG.damage
+                    : isHeadshot
+                      ? room.settings.headshotDamage
+                      : room.settings.bodyDamage;
 
               shooter.shotsHit += 1;
               victim.hp = Math.max(0, victim.hp - damage);
@@ -1265,7 +1325,7 @@ export class GameServer {
 
                 // Mode-specific scoring & ammo refund rules
                 if (room.settings.gameMode === 'one_in_chamber') {
-                  // Instant round refund on elimination!
+                  // Instant round refund on elimination (including knife kills!)
                   shooter.ammo = 1;
                   shooter.reloadingUntil = 0;
                   shooter.reloadStartedAt = 0;
@@ -1286,6 +1346,7 @@ export class GameServer {
                   headshot: isHeadshot,
                   distanceMeters,
                   timestamp: now,
+                  weapon: shooter.weapon,
                 };
                 this.io.to(room.code).emit('game:kill', killEntry);
 
@@ -1299,7 +1360,7 @@ export class GameServer {
           }
         }
 
-        // Broadcast shot tracer & muzzle flash to everyone in room
+        // Broadcast shot tracer / melee slash & impact to everyone in room
         const shotBroadcast: ShotBroadcast = {
           shotId: `${now}_${Math.random().toString(36).slice(2, 7)}`,
           shooterId: shooter.id,
@@ -1308,6 +1369,7 @@ export class GameServer {
           endPoint,
           hitType,
           targetId: hitTargetId,
+          weapon: shooter.weapon,
         };
         this.io.to(room.code).emit('game:shot', shotBroadcast);
       });

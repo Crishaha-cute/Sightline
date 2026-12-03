@@ -1,5 +1,5 @@
 import { groundHeightAt, type MapBlock, type MapDefinition } from './maps.ts';
-import { SNIPER_CONFIG, type PlayerInputState, type Vec3 } from './types.ts';
+import { KNIFE_CONFIG, SNIPER_CONFIG, type PlayerInputState, type Vec3, type WeaponId } from './types.ts';
 
 export interface PhysicsBody {
   x: number;
@@ -103,6 +103,7 @@ export function stepPlayerPhysics(
   body: PhysicsBody,
   input: Pick<PlayerInputState, 'forward' | 'right' | 'jump' | 'sprint' | 'aiming' | 'yaw'> & {
     crouching?: boolean;
+    weapon?: WeaponId;
   },
   map: MapDefinition,
   rawDt: number,
@@ -120,14 +121,18 @@ export function stepPlayerPhysics(
     strafe /= len;
   }
 
-  // Compute movement speed based on stance
+  // Compute movement speed based on stance & equipped weapon
+  const isKnife = input.weapon === 'knife';
   let moveSpeed: number = SNIPER_CONFIG.walkSpeed;
   if (input.crouching) {
-    moveSpeed = input.aiming ? SNIPER_CONFIG.crouchSpeed * 0.78 : SNIPER_CONFIG.crouchSpeed;
-  } else if (input.aiming) {
+    moveSpeed = input.aiming && !isKnife ? SNIPER_CONFIG.crouchSpeed * 0.78 : SNIPER_CONFIG.crouchSpeed;
+  } else if (input.aiming && !isKnife) {
     moveSpeed = SNIPER_CONFIG.aimSpeed;
   } else if (input.sprint && fwd > 0.25) {
     moveSpeed = SNIPER_CONFIG.sprintSpeed;
+  }
+  if (isKnife) {
+    moveSpeed *= KNIFE_CONFIG.speedMultiplier;
   }
 
   // Forward direction from yaw (yaw = 0 faces -Z)

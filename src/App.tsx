@@ -27,6 +27,7 @@ import {
   type RoomSettings,
   type RoomSnapshot,
   type UserSettings,
+  type WeaponId,
 } from './shared/types.ts';
 
 type ScreenState = 'menu' | 'lobby' | 'playing' | 'practice' | 'ended';
@@ -38,6 +39,7 @@ const INITIAL_HUD: HudTelemetry = {
   spawnProtected: false,
   ammo: SNIPER_CONFIG.magazineSize,
   maxAmmo: SNIPER_CONFIG.magazineSize,
+  activeWeapon: 'sniper',
   reloading: false,
   reloadProgress: 0,
   aiming: false,
@@ -644,6 +646,8 @@ export default function App() {
   const handleMobileJump = useCallback(() => engineRef.current?.triggerMobileJump(), []);
   const handleMobileCrouchToggle = useCallback(() => engineRef.current?.triggerCrouchToggle(), []);
   const handleMobileLeanToggle = useCallback((dir: -1 | 1) => engineRef.current?.toggleMobileLean(dir), []);
+  const handleSelectWeapon = useCallback((weapon: WeaponId) => engineRef.current?.equipWeapon(weapon), []);
+  const handleCycleWeapon = useCallback(() => engineRef.current?.cycleWeapon(), []);
   const handleMobilePause = useCallback(() => {
     setPaused(true);
     engineRef.current?.setPaused(true);
@@ -745,11 +749,17 @@ export default function App() {
             scoreboardOpen={scoreboardOpen}
             isMobileMode={settings.showMobileControls}
             onRequestPointerLock={handleRequestPointerLock}
+            onSelectWeapon={handleSelectWeapon}
           />
 
           {settings.showMobileControls && !paused && !hudEditorOpen && (
             <MobileControls
               layout={mobileHudLayout}
+              activeWeapon={hud.activeWeapon}
+              ammo={hud.ammo}
+              maxAmmo={hud.maxAmmo}
+              reloading={hud.reloading}
+              reloadProgress={hud.reloadProgress}
               aiming={hud.aiming}
               zoomLevel={hud.zoomLevel}
               crouching={hud.crouching}
@@ -763,6 +773,8 @@ export default function App() {
               onJump={handleMobileJump}
               onCrouchToggle={handleMobileCrouchToggle}
               onLeanToggle={handleMobileLeanToggle}
+              onSelectWeapon={handleSelectWeapon}
+              onCycleWeapon={handleCycleWeapon}
               onPause={handleMobilePause}
               onScoreboardToggle={handleMobileScoreboardToggle}
             />

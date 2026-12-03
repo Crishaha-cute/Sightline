@@ -234,7 +234,7 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ onClose }) => {
           <div>
             <h3 className="font-display text-sm font-semibold text-[#E5A024] mb-1.5">Objective</h3>
             <p>
-              Every operator carries only the M98 Bolt-Action Sniper Rifle. Climb ramps to elevated rooftops, watch for enemy scope glint, and score the highest eliminations before the match timer runs out. Headshots deal lethal bonus damage.
+              Every operator carries the M98 Bolt-Action Sniper Rifle (Slot 1) and the K-Bar Tactical Knife (Slot 2) for fast sprints (+18% speed) and close-quarters combat. Climb ramps to elevated rooftops, watch for enemy scope glint, and score the highest eliminations before the match timer runs out.
             </p>
           </div>
 
@@ -243,9 +243,10 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ onClose }) => {
               <h3 className="font-display text-sm font-semibold text-white mb-2.5">Desktop Controls</h3>
               <ul className="space-y-1.5 text-xs text-slate-300">
                 <li className="flex justify-between"><span>Move</span><span className="font-mono-tabular text-slate-100">W A S D</span></li>
+                <li className="flex justify-between"><span>Equip Sniper / Knife</span><span className="font-mono-tabular text-slate-100">1 / 2</span></li>
                 <li className="flex justify-between"><span>Crouch (Steadier Aim)</span><span className="font-mono-tabular text-slate-100">C (Toggle)</span></li>
                 <li className="flex justify-between"><span>Lean Left / Right</span><span className="font-mono-tabular text-slate-100">Q / E (Toggle)</span></li>
-                <li className="flex justify-between"><span>Fire Sniper</span><span className="font-mono-tabular text-slate-100">Left Click</span></li>
+                <li className="flex justify-between"><span>Fire Sniper / Slash Knife</span><span className="font-mono-tabular text-slate-100">Left Click</span></li>
                 <li className="flex justify-between"><span>Aim Down Sights</span><span className="font-mono-tabular text-slate-100">Right Click (Toggle)</span></li>
                 <li className="flex justify-between"><span>Cycle Zoom (2x/4x/8x)</span><span className="font-mono-tabular text-slate-100">Scroll / F</span></li>
                 <li className="flex justify-between"><span>Reload</span><span className="font-mono-tabular text-slate-100">R</span></li>
@@ -258,10 +259,10 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ onClose }) => {
               <h3 className="font-display text-sm font-semibold text-white mb-2.5">Mobile &amp; Rooms</h3>
               <ul className="space-y-2 text-xs text-slate-300">
                 <li>Use the left thumbstick to walk or push past the outer ring to sprint.</li>
+                <li>Swipe left or right on the bottom-center Weapon Tab (or tap slot 1 / 2) to swap between Sniper and Knife.</li>
                 <li>Drag empty screen space to aim smoothly; tap AIM, CRCH, and Q/E to toggle scope, crouch, and lean.</li>
-                <li>Open Settings → Customize Mobile HUD to drag controls anywhere, resize them, or switch presets (2-Thumb, 4-Finger Claw, Left-Handed).</li>
-                <li>Create a room to generate a 6-character code and share it with 1–7 friends (no account required).</li>
-                <li>All hits, damage, and eliminations are validated authoritatively on the server.</li>
+                <li>Open Settings → Customize Mobile HUD to drag any control (including the Weapon Tab), resize them, or switch presets.</li>
+                <li>All hits, melee slashes, and eliminations are validated authoritatively on the server.</li>
               </ul>
             </div>
           </div>

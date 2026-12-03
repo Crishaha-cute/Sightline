@@ -8,6 +8,8 @@ export type GraphicsQuality = 'low' | 'medium' | 'high';
 
 export type ZoomLevel = 0 | 1 | 2 | 3; // 0: hip, 1: 2x, 2: 4x, 3: 8x
 
+export type WeaponId = 'sniper' | 'knife';
+
 export interface GameModeInfo {
   id: GameMode;
   name: string;
@@ -121,6 +123,15 @@ export const SNIPER_CONFIG = {
   gravity: 23.0,
 } as const;
 
+export const KNIFE_CONFIG = {
+  weaponName: 'K-Bar Tactical',
+  damage: 55,
+  headDamage: 100,
+  cooldownMs: 440,
+  maxRange: 3.1,
+  speedMultiplier: 1.18,
+} as const;
+
 export const ROOM_LIMITS = {
   minPlayers: 2,
   maxPlayers: 8,
@@ -170,6 +181,7 @@ export interface PlayerInputState {
   lean: -1 | 0 | 1;
   aiming: boolean;
   zoomLevel: ZoomLevel;
+  weapon: WeaponId;
   yaw: number;
   pitch: number;
   dt: number;
@@ -209,6 +221,7 @@ export interface PlayerNetState {
   sprinting: boolean;
   crouching: boolean;
   lean: number; // -1..1
+  weapon: WeaponId;
 }
 
 export interface SafeZoneState {
@@ -258,6 +271,7 @@ export interface ShotBroadcast {
   endPoint: Vec3;
   hitType: 'none' | 'world' | 'body' | 'head';
   targetId?: string;
+  weapon?: WeaponId;
 }
 
 export interface HitConfirmEvent {
@@ -287,6 +301,7 @@ export interface KillFeedEntry {
   headshot: boolean;
   distanceMeters: number;
   timestamp: number;
+  weapon?: WeaponId;
 }
 
 export interface PlayerMatchSummary {

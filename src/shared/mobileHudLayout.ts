@@ -1,5 +1,6 @@
 export type MobileHudControlId =
   | 'joystick'
+  | 'weaponTab'
   | 'fire'
   | 'aim'
   | 'zoom'
@@ -23,7 +24,8 @@ export type MobileHudPresetId = 'default' | 'claw' | 'leftHanded';
 
 export const MOBILE_HUD_LABELS: Record<MobileHudControlId, string> = {
   joystick: 'Move Joystick',
-  fire: 'Fire Button',
+  weaponTab: 'Weapon Switcher (Swipe)',
+  fire: 'Fire / Slash',
   aim: 'Scope / Aim',
   zoom: 'Zoom Cycle',
   reload: 'Reload',
@@ -36,49 +38,53 @@ export const MOBILE_HUD_LABELS: Record<MobileHudControlId, string> = {
 
 export const MOBILE_HUD_PRESETS: Record<MobileHudPresetId, MobileHudLayout> = {
   default: {
-    topActions: { x: 10, y: 10, scale: 1, opacity: 0.92 },
-    joystick: { x: 14, y: 78, scale: 1, opacity: 0.85 },
-    fire: { x: 89, y: 80, scale: 1, opacity: 0.95 },
-    aim: { x: 75, y: 81, scale: 1, opacity: 0.92 },
-    jump: { x: 91, y: 58, scale: 1, opacity: 0.9 },
-    reload: { x: 81, y: 58, scale: 1, opacity: 0.9 },
-    zoom: { x: 70, y: 58, scale: 1, opacity: 0.9 },
-    crouch: { x: 90, y: 40, scale: 1, opacity: 0.9 },
-    leanRight: { x: 80, y: 40, scale: 1, opacity: 0.9 },
-    leanLeft: { x: 71, y: 40, scale: 1, opacity: 0.9 },
+    topActions: { x: 8, y: 11, scale: 0.95, opacity: 0.92 },
+    leanLeft: { x: 8, y: 38, scale: 0.95, opacity: 0.88 },
+    leanRight: { x: 17, y: 38, scale: 0.95, opacity: 0.88 },
+    joystick: { x: 13, y: 74, scale: 0.95, opacity: 0.85 },
+    weaponTab: { x: 50, y: 75, scale: 1, opacity: 0.94 },
+    fire: { x: 89, y: 76, scale: 0.95, opacity: 0.95 },
+    aim: { x: 75, y: 78, scale: 0.95, opacity: 0.92 },
+    jump: { x: 91, y: 49, scale: 0.95, opacity: 0.9 },
+    crouch: { x: 81, y: 52, scale: 0.95, opacity: 0.9 },
+    reload: { x: 72, y: 54, scale: 0.95, opacity: 0.9 },
+    zoom: { x: 88, y: 27, scale: 0.92, opacity: 0.9 },
   },
   claw: {
-    topActions: { x: 50, y: 12, scale: 0.9, opacity: 0.85 },
-    joystick: { x: 14, y: 77, scale: 1, opacity: 0.85 },
-    fire: { x: 13, y: 24, scale: 1.05, opacity: 0.95 },
-    aim: { x: 87, y: 24, scale: 1.05, opacity: 0.95 },
-    leanLeft: { x: 25, y: 24, scale: 0.95, opacity: 0.9 },
-    leanRight: { x: 35, y: 24, scale: 0.95, opacity: 0.9 },
-    zoom: { x: 75, y: 24, scale: 0.95, opacity: 0.9 },
-    jump: { x: 89, y: 66, scale: 1, opacity: 0.9 },
-    crouch: { x: 89, y: 83, scale: 1, opacity: 0.9 },
-    reload: { x: 77, y: 78, scale: 0.95, opacity: 0.9 },
+    topActions: { x: 8, y: 11, scale: 0.9, opacity: 0.88 },
+    fire: { x: 13, y: 28, scale: 1.0, opacity: 0.95 },
+    leanLeft: { x: 25, y: 26, scale: 0.92, opacity: 0.9 },
+    leanRight: { x: 34, y: 26, scale: 0.92, opacity: 0.9 },
+    joystick: { x: 13, y: 75, scale: 0.95, opacity: 0.85 },
+    weaponTab: { x: 50, y: 75, scale: 1, opacity: 0.94 },
+    aim: { x: 87, y: 26, scale: 1.0, opacity: 0.95 },
+    zoom: { x: 75, y: 26, scale: 0.92, opacity: 0.9 },
+    jump: { x: 90, y: 56, scale: 0.95, opacity: 0.9 },
+    crouch: { x: 90, y: 78, scale: 0.95, opacity: 0.9 },
+    reload: { x: 78, y: 72, scale: 0.95, opacity: 0.9 },
   },
   leftHanded: {
-    topActions: { x: 90, y: 10, scale: 1, opacity: 0.92 },
-    joystick: { x: 86, y: 78, scale: 1, opacity: 0.85 },
-    fire: { x: 11, y: 80, scale: 1, opacity: 0.95 },
-    aim: { x: 25, y: 81, scale: 1, opacity: 0.92 },
-    jump: { x: 9, y: 58, scale: 1, opacity: 0.9 },
-    reload: { x: 19, y: 58, scale: 1, opacity: 0.9 },
-    zoom: { x: 30, y: 58, scale: 1, opacity: 0.9 },
-    crouch: { x: 10, y: 40, scale: 1, opacity: 0.9 },
-    leanLeft: { x: 20, y: 40, scale: 1, opacity: 0.9 },
-    leanRight: { x: 29, y: 40, scale: 1, opacity: 0.9 },
+    topActions: { x: 92, y: 11, scale: 0.95, opacity: 0.92 },
+    leanLeft: { x: 83, y: 38, scale: 0.95, opacity: 0.88 },
+    leanRight: { x: 92, y: 38, scale: 0.95, opacity: 0.88 },
+    joystick: { x: 87, y: 74, scale: 0.95, opacity: 0.85 },
+    weaponTab: { x: 50, y: 75, scale: 1, opacity: 0.94 },
+    fire: { x: 11, y: 76, scale: 0.95, opacity: 0.95 },
+    aim: { x: 25, y: 78, scale: 0.95, opacity: 0.92 },
+    jump: { x: 9, y: 49, scale: 0.95, opacity: 0.9 },
+    crouch: { x: 19, y: 52, scale: 0.95, opacity: 0.9 },
+    reload: { x: 28, y: 54, scale: 0.95, opacity: 0.9 },
+    zoom: { x: 12, y: 27, scale: 0.92, opacity: 0.9 },
   },
 };
 
 export const DEFAULT_MOBILE_HUD_LAYOUT: MobileHudLayout = MOBILE_HUD_PRESETS.default;
 
-const STORAGE_KEY = 'sightline_mobile_hud_layout_v1';
+const STORAGE_KEY = 'sightline_mobile_hud_layout_v2';
 
 const ALL_CONTROL_IDS: MobileHudControlId[] = [
   'joystick',
+  'weaponTab',
   'fire',
   'aim',
   'zoom',

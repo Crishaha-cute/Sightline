@@ -30,6 +30,7 @@ interface MobileHudEditorProps {
 const CONTROL_IDS: MobileHudControlId[] = [
   'topActions',
   'joystick',
+  'weaponTab',
   'leanLeft',
   'leanRight',
   'crouch',
@@ -126,11 +127,38 @@ export const MobileHudEditor: React.FC<MobileHudEditorProps> = ({ layout, onSave
       case 'topActions':
         return (
           <div className="flex items-center gap-2">
-            <div className="w-11 h-11 rounded-lg bg-[#0B0F17]/90 border border-white/20 flex items-center justify-center text-slate-100">
+            <div className="w-10 h-10 rounded-lg bg-[#0B0F17]/90 border border-white/20 flex items-center justify-center text-slate-100">
               <Pause className="w-4 h-4" />
             </div>
-            <div className="w-11 h-11 rounded-lg bg-[#0B0F17]/90 border border-white/20 flex items-center justify-center text-slate-100">
+            <div className="w-10 h-10 rounded-lg bg-[#0B0F17]/90 border border-white/20 flex items-center justify-center text-slate-100">
               <ListOrdered className="w-4 h-4" />
+            </div>
+          </div>
+        );
+      case 'weaponTab':
+        return (
+          <div className="w-[206px] rounded-xl bg-[#0B0F17]/92 border border-white/20 p-1">
+            <div className="grid grid-cols-2 gap-1">
+              <div className="rounded-lg px-2 py-1.5 bg-[#E5A024]/20 border border-[#E5A024] text-white">
+                <div className="flex items-center justify-between text-[10px] font-mono-tabular leading-none">
+                  <span className="text-[#E5A024] font-bold">1</span>
+                  <span className="font-bold">5/5</span>
+                </div>
+                <div className="mt-1 flex items-center gap-1">
+                  <Crosshair className="w-3.5 h-3.5 text-[#E5A024]" />
+                  <span className="font-display text-[11px] font-bold tracking-wider">SNIPER</span>
+                </div>
+              </div>
+              <div className="rounded-lg px-2 py-1.5 bg-white/[0.04] text-slate-300">
+                <div className="flex items-center justify-between text-[10px] font-mono-tabular leading-none">
+                  <span className="text-slate-500 font-bold">2</span>
+                  <span className="text-slate-400">+18%</span>
+                </div>
+                <div className="mt-1 font-display text-[11px] font-bold tracking-wider">KNIFE</div>
+              </div>
+            </div>
+            <div className="mt-0.5 text-center text-[9px] font-mono-tabular tracking-[0.2em] text-slate-400 uppercase leading-none">
+              ‹ SWIPE TO SWITCH ›
             </div>
           </div>
         );

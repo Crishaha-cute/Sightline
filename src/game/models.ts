@@ -11,6 +11,7 @@ export interface OperatorRig {
   leftLeg: THREE.Group;
   rightLeg: THREE.Group;
   rifleGroup: THREE.Group;
+  knifeGroup: THREE.Group;
   muzzleAnchor: THREE.Object3D;
   scopeGlint: THREE.Sprite;
   shieldRing: THREE.Mesh;
@@ -130,6 +131,10 @@ interface SharedOperatorGeos {
   lens: THREE.CircleGeometry;
   bipod: THREE.CylinderGeometry;
   boltHandle: THREE.CylinderGeometry;
+  knifeHandle: THREE.BoxGeometry;
+  knifeGuard: THREE.BoxGeometry;
+  knifeBlade: THREE.BoxGeometry;
+  knifeEdge: THREE.ConeGeometry;
   shieldRing: THREE.RingGeometry;
   hpBg: THREE.PlaneGeometry;
   hpFill: THREE.PlaneGeometry;
@@ -167,6 +172,10 @@ function getOperatorGeos(): SharedOperatorGeos {
       lens: new THREE.CircleGeometry(0.036, 8),
       bipod: new THREE.CylinderGeometry(0.01, 0.01, 0.24, 5),
       boltHandle: new THREE.CylinderGeometry(0.01, 0.01, 0.08, 5),
+      knifeHandle: new THREE.BoxGeometry(0.032, 0.036, 0.14),
+      knifeGuard: new THREE.BoxGeometry(0.055, 0.085, 0.022),
+      knifeBlade: new THREE.BoxGeometry(0.016, 0.052, 0.28),
+      knifeEdge: new THREE.ConeGeometry(0.032, 0.1, 4),
       shieldRing: new THREE.RingGeometry(0.55, 0.68, 20),
       hpBg: new THREE.PlaneGeometry(0.92, 0.09),
       hpFill: new THREE.PlaneGeometry(0.88, 0.055),
@@ -437,6 +446,31 @@ export function createOperatorRig(
   scopeGlint.visible = false;
   rifleGroup.add(scopeGlint);
 
+  // Tactical K-Bar Combat Knife (equipped in Slot 2)
+  const knifeGroup = new THREE.Group();
+  knifeGroup.position.set(0.27, 0.28, -0.34);
+  knifeGroup.visible = false;
+  upperBody.add(knifeGroup);
+
+  const knifeHandle = new THREE.Mesh(geos.knifeHandle, mats.gunPolymer);
+  knifeHandle.position.set(0, 0, 0.04);
+  knifeGroup.add(knifeHandle);
+
+  const knifeGuard = new THREE.Mesh(geos.knifeGuard, mats.gunMetal);
+  knifeGuard.position.set(0, 0.005, -0.04);
+  knifeGroup.add(knifeGuard);
+
+  const knifeBlade = new THREE.Mesh(geos.knifeBlade, mats.antennaMetal);
+  knifeBlade.position.set(0, 0.006, -0.19);
+  knifeGroup.add(knifeBlade);
+
+  const knifeTip = new THREE.Mesh(geos.knifeEdge, mats.antennaMetal);
+  knifeTip.rotation.x = -Math.PI / 2;
+  knifeTip.rotation.z = Math.PI / 4;
+  knifeTip.scale.set(0.5, 1, 1.1);
+  knifeTip.position.set(0, 0.006, -0.37);
+  knifeGroup.add(knifeTip);
+
   // Spawn protection subtle ring around feet
   const shieldRingMat = trackMat(
     new THREE.MeshBasicMaterial({
@@ -476,6 +510,7 @@ export function createOperatorRig(
     leftLeg,
     rightLeg,
     rifleGroup,
+    knifeGroup,
     muzzleAnchor,
     scopeGlint,
     shieldRing,

@@ -226,6 +226,84 @@ export class SoundEngine {
     src.stop(now + 0.08);
   }
 
+  public playKnifeSwing(distanceScale = 1): void {
+    const vol = this.getGainScale() * Math.max(0.15, Math.min(1, distanceScale));
+    if (vol <= 0.001) return;
+    this.unlock();
+    if (!this.ctx || !this.noiseBuffer) return;
+
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.setValueAtTime(1.8, now);
+    bp.frequency.setValueAtTime(950, now);
+    bp.frequency.exponentialRampToValueAtTime(2800, now + 0.07);
+    bp.frequency.exponentialRampToValueAtTime(520, now + 0.19);
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.45 * vol, now + 0.05);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+
+    src.connect(bp);
+    bp.connect(gain);
+    gain.connect(this.ctx.destination);
+    src.start(now);
+    src.stop(now + 0.22);
+  }
+
+  public playKnifeHit(): void {
+    const vol = this.getGainScale();
+    if (vol <= 0.001) return;
+    this.unlock();
+    if (!this.ctx) return;
+
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(340, now);
+    osc.frequency.exponentialRampToValueAtTime(75, now + 0.11);
+    gain.gain.setValueAtTime(0.48 * vol, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.13);
+    this.scheduleClick(now, 3100, 0.16 * vol, 0.045);
+  }
+
+  public playWeaponSwitch(weapon: 'sniper' | 'knife'): void {
+    const vol = this.getGainScale();
+    if (vol <= 0.001) return;
+    this.unlock();
+    if (!this.ctx) return;
+
+    const now = this.ctx.currentTime;
+    if (weapon === 'knife') {
+      // Crisp metallic blade unsheathe ring
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(2600, now);
+      osc.frequency.exponentialRampToValueAtTime(4200, now + 0.11);
+      gain.gain.setValueAtTime(0.14 * vol, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.14);
+      this.scheduleClick(now + 0.015, 2900, 0.1 * vol, 0.04);
+    } else {
+      // Solid rifle shoulder & bolt check
+      this.scheduleClick(now, 1100, 0.14 * vol, 0.055);
+      this.scheduleClick(now + 0.07, 1950, 0.12 * vol, 0.045);
+    }
+  }
+
   public playUiClick(): void {
     const vol = this.getGainScale();
     if (vol <= 0.001) return;

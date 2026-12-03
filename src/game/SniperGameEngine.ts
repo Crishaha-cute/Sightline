@@ -3,6 +3,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { getMapById, groundHeightAt, type MapDefinition } from '../shared/maps.ts';
 import { getPlayerEyePosition, raycastPlayers, raycastWorld, stepPlayerPhysics, type PhysicsBody } from '../shared/physics.ts';
 import {
+  KNIFE_CONFIG,
   SNIPER_CONFIG,
   type DamageEvent,
   type GraphicsQuality,
@@ -14,6 +15,7 @@ import {
   type ShotBroadcast,
   type UserSettings,
   type Vec3,
+  type WeaponId,
   type WorldSnapshot,
   type ZoomLevel,
 } from '../shared/types.ts';
@@ -40,6 +42,7 @@ export interface HudTelemetry {
   reloadProgress: number;
   aiming: boolean;
   zoomLevel: ZoomLevel;
+  activeWeapon: WeaponId;
   crouching: boolean;
   lean: -1 | 0 | 1;
   crosshairSpread: number;
@@ -94,6 +97,7 @@ interface RemoteVisual {
   currentLean: number;
   speed: number;
   stridePhase: number;
+  knifeSwingTimer: number;
   state: PlayerNetState;
 }
 
@@ -224,7 +228,9 @@ export class SniperGameEngine {
   private matchPhase: 'lobby' | 'countdown' | 'playing' | 'ended' = 'playing';
   private latestModeState: ModeWorldState | null = null;
 
-  // Scoping, Stance & Camera feel
+  // Scoping, Weapon, Stance & Camera feel
+  private activeWeapon: WeaponId = 'sniper';
+  private knifeSwingTimer = 0;
   private aiming = false;
   private zoomLevel: ZoomLevel = 0;
   private preferredZoom: ZoomLevel = 2; // defaults to 4x when pressing RMB, cycle 2x/4x/8x
@@ -514,6 +520,8 @@ export class SniperGameEngine {
   ): void {
     this.mode = mode;
     this.paused = false;
+    this.activeWeapon = 'sniper';
+    this.knifeSwingTimer = 0;
     this.aiming = false;
     this.zoomLevel = 0;
     this.crouching = false;
@@ -682,8 +690,30 @@ export class SniperGameEngine {
     this.emitHudNow();
   }
 
+  public equipWeapon(weapon: WeaponId): void {
+    if (this.mode === 'menu' || this.paused || !this.localAlive) return;
+    if (this.activeWeapon === weapon) return;
+    this.activeWeapon = weapon;
+    this.knifeSwingTimer = 0;
+    if (weapon === 'knife') {
+      this.aiming = false;
+      this.zoomLevel = 0;
+      if (this.localReloading) {
+        this.localReloading = false;
+        this.localReloadProgress = 0;
+      }
+    }
+    this.sound.playWeaponSwitch(weapon);
+    this.emitHudNow();
+  }
+
+  public cycleWeapon(): void {
+    this.equipWeapon(this.activeWeapon === 'sniper' ? 'knife' : 'sniper');
+  }
+
   public triggerAimToggle(): void {
     if (this.mode === 'menu' || this.paused || !this.localAlive) return;
+    if (this.activeWeapon !== 'sniper') return;
     if (this.aiming) {
       this.aiming = false;
       this.zoomLevel = 0;
@@ -699,7 +729,7 @@ export class SniperGameEngine {
   }
 
   public cycleZoomLevel(): void {
-    if (this.mode === 'menu' || this.paused || !this.localAlive || this.localReloading) return;
+    if (this.mode === 'menu' || this.paused || !this.localAlive || this.localReloading || this.activeWeapon !== 'sniper') return;
     if (!this.aiming) {
       this.aiming = true;
       this.zoomLevel = this.preferredZoom;
@@ -717,6 +747,25 @@ export class SniperGameEngine {
     if (this.mode === 'multiplayer' && this.matchPhase !== 'playing') return;
 
     const now = performance.now();
+
+    if (this.activeWeapon === 'knife') {
+      if (now - this.localLastShotAt < KNIFE_CONFIG.cooldownMs) return;
+      const aimDir = this.computeReticleAimDirection();
+      this.localLastShotAt = now;
+      this.knifeSwingTimer = 0.28;
+      this.recoilKickZ = 0.14;
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.035);
+      this.sound.playKnifeSwing(1.0);
+
+      if (this.mode === 'multiplayer') {
+        this.callbacks.onSendShoot(aimDir);
+      } else if (this.mode === 'practice') {
+        this.resolvePracticeKnife(aimDir);
+      }
+      this.emitHudNow();
+      return;
+    }
+
     if (this.localReloading) return;
     if (this.localAmmo <= 0) {
       this.sound.playEmptyClick();
@@ -746,7 +795,13 @@ export class SniperGameEngine {
 
     if (this.localAmmo === 0) {
       window.setTimeout(() => {
-        if (!this.disposed && this.localAmmo === 0 && !this.localReloading && this.localAlive) {
+        if (
+          !this.disposed &&
+          this.activeWeapon === 'sniper' &&
+          this.localAmmo === 0 &&
+          !this.localReloading &&
+          this.localAlive
+        ) {
           this.triggerReload();
         }
       }, 360);
@@ -756,7 +811,7 @@ export class SniperGameEngine {
   }
 
   public triggerReload(): void {
-    if (this.mode === 'menu' || this.paused || !this.localAlive) return;
+    if (this.mode === 'menu' || this.paused || !this.localAlive || this.activeWeapon !== 'sniper') return;
     if (this.localReloading || this.localAmmo >= this.localMaxAmmo) return;
     this.localReloading = true;
     this.localReloadStart = performance.now();
@@ -839,6 +894,8 @@ export class SniperGameEngine {
           this.targetPitch = 0;
           this.crouching = false;
           this.targetLean = 0;
+          this.activeWeapon = 'sniper';
+          this.knifeSwingTimer = 0;
           continue;
         }
 
@@ -947,6 +1004,7 @@ export class SniperGameEngine {
           currentLean: ps.lean ?? 0,
           speed: 0,
           stridePhase: 0,
+          knifeSwingTimer: 0,
           state: ps,
         };
         this.remoteVisuals.set(ps.id, rv);
@@ -990,6 +1048,26 @@ export class SniperGameEngine {
   public handleShotBroadcast(shot: ShotBroadcast): void {
     _shotStart.set(shot.origin.x, shot.origin.y, shot.origin.z);
     _shotEnd.set(shot.endPoint.x, shot.endPoint.y, shot.endPoint.z);
+
+    if (shot.weapon === 'knife') {
+      if (shot.shooterId !== this.localId) {
+        const rv = this.remoteVisuals.get(shot.shooterId);
+        if (rv) {
+          rv.knifeSwingTimer = 0.28;
+        }
+        const dist = _shotStart.distanceTo(this.camera.position);
+        const atten = Math.max(0.15, 1 - dist / 40);
+        this.sound.playKnifeSwing(atten * 0.85);
+      }
+      if (shot.hitType !== 'none') {
+        const color = shot.hitType === 'head' ? 0xef4444 : shot.hitType === 'body' ? 0xf97316 : 0xe2e8f0;
+        this.spawnImpactParticles(_shotEnd, color, shot.hitType === 'world' ? 5 : 10);
+        if (shot.shooterId === this.localId || _shotEnd.distanceTo(this.camera.position) < 18) {
+          this.sound.playKnifeHit();
+        }
+      }
+      return;
+    }
 
     // Offset visual tracer start to rifle muzzle for third-person visual polish
     if (shot.shooterId === this.localId && this.localRig && !this.aiming) {
@@ -1272,6 +1350,85 @@ export class SniperGameEngine {
       if (target && target.alive) {
         const isHead = hit.hitPart === 'head';
         const dmg = isHead ? 100 : 55;
+        target.hp -= dmg;
+        this.practiceHits += 1;
+        if (isHead) this.practiceHeadshots += 1;
+        const eliminated = target.hp <= 0;
+        if (eliminated) {
+          target.alive = false;
+          target.root.visible = false;
+          target.respawnAt = performance.now() + 2600;
+          this.localKills += 1;
+          if (isHead) this.localHeadshots += 1;
+        }
+        const hitEvt: HitConfirmEvent = {
+          targetId: target.id,
+          targetName: 'Steel Target',
+          damage: dmg,
+          headshot: isHead,
+          eliminated,
+          distanceMeters: Math.max(1, Math.round(hit.distance)),
+        };
+        this.handleHitConfirm(hitEvt);
+        this.callbacks.onPracticeHit?.(hitEvt);
+      }
+    }
+  }
+
+  private resolvePracticeKnife(dir: Vec3): void {
+    const eye: Vec3 = getPlayerEyePosition({
+      x: this.renderLocalPos.x,
+      y: this.renderLocalPos.y,
+      z: this.renderLocalPos.z,
+      yaw: this.localYaw,
+      crouching: this.crouching,
+      lean: this.targetLean,
+    });
+    const worldHit = raycastWorld(this.currentMap, eye, dir, KNIFE_CONFIG.maxRange);
+    const maxDist = worldHit ? worldHit.distance : KNIFE_CONFIG.maxRange;
+
+    const targets = this.practiceTargets.map((t) => ({
+      id: t.id,
+      x: t.root.position.x,
+      y: t.root.position.y,
+      z: t.root.position.z,
+      alive: t.alive,
+    }));
+
+    const hit = raycastPlayers(eye, dir, maxDist, this.localId, targets);
+    const endPoint = hit
+      ? hit.point
+      : worldHit
+        ? worldHit.point
+        : {
+            x: eye.x + dir.x * KNIFE_CONFIG.maxRange,
+            y: eye.y + dir.y * KNIFE_CONFIG.maxRange,
+            z: eye.z + dir.z * KNIFE_CONFIG.maxRange,
+          };
+
+    const hitType: ShotBroadcast['hitType'] = hit
+      ? hit.hitPart === 'head'
+        ? 'head'
+        : 'body'
+      : worldHit
+        ? 'world'
+        : 'none';
+
+    this.handleShotBroadcast({
+      shotId: `${Date.now()}`,
+      shooterId: this.localId,
+      shooterName: this.localName,
+      origin: eye,
+      endPoint,
+      hitType,
+      weapon: 'knife',
+    });
+
+    if (hit) {
+      const target = this.practiceTargets.find((t) => t.id === hit.targetId);
+      if (target && target.alive) {
+        const isHead = hit.hitPart === 'head';
+        const dmg = isHead ? KNIFE_CONFIG.headDamage : KNIFE_CONFIG.damage;
         target.hp -= dmg;
         this.practiceHits += 1;
         if (isHead) this.practiceHeadshots += 1;
@@ -1638,6 +1795,7 @@ export class SniperGameEngine {
           lean: this.targetLean,
           aiming: this.aiming,
           zoomLevel: this.zoomLevel,
+          weapon: this.activeWeapon,
           yaw: this.localYaw,
           pitch: this.localPitch,
           dt: FIXED_SIM_DT,
@@ -1680,7 +1838,16 @@ export class SniperGameEngine {
       if (canMove) {
         stepPlayerPhysics(
           this.localBody,
-          { forward, right, jump, sprint: sprintActive, aiming: this.aiming, crouching: this.crouching, yaw: this.localYaw },
+          {
+            forward,
+            right,
+            jump,
+            sprint: sprintActive,
+            aiming: this.aiming,
+            crouching: this.crouching,
+            weapon: this.activeWeapon,
+            yaw: this.localYaw,
+          },
           this.currentMap,
           dt,
         );
@@ -1703,7 +1870,11 @@ export class SniperGameEngine {
       }
     }
 
-    // 5. Animate Local Operator Rig (Crouch squat + Q/E lateral lean + stride)
+    // 5. Animate Local Operator Rig (Crouch squat + Q/E lateral lean + stride + weapon swap/slash)
+    if (this.knifeSwingTimer > 0) {
+      this.knifeSwingTimer = Math.max(0, this.knifeSwingTimer - dt);
+    }
+
     if (this.localRig) {
       this.localRig.root.visible = this.localAlive && !this.aiming;
       this.localRig.root.position.copy(this.renderLocalPos);
@@ -1728,12 +1899,22 @@ export class SniperGameEngine {
       this.localRig.rightLeg.rotation.x = -stride;
       this.localRig.shieldRing.visible = this.localSpawnProtected;
 
-      // Rifle recoil & reload tilt animation
+      // Weapon pose: M98 Sniper ready vs back-slung with K-Bar Knife in hand
       this.recoilKickZ = THREE.MathUtils.damp(this.recoilKickZ, 0, 10, dt);
-      const reloadTilt = this.localReloading ? Math.sin(this.localReloadProgress * Math.PI) * 0.55 : 0;
-      this.localRig.rifleGroup.position.z = -0.26 + this.recoilKickZ;
-      this.localRig.rifleGroup.rotation.x = reloadTilt + this.recoilKickZ * 0.8;
-      this.localRig.rifleGroup.rotation.z = reloadTilt * 0.45;
+      if (this.activeWeapon === 'knife') {
+        this.localRig.rifleGroup.position.set(-0.08, 0.32, 0.24);
+        this.localRig.rifleGroup.rotation.set(0.32, 0, -0.68);
+        this.localRig.knifeGroup.visible = true;
+        const swingProg = this.knifeSwingTimer > 0 ? 1 - this.knifeSwingTimer / 0.28 : 0;
+        const arc = Math.sin(swingProg * Math.PI);
+        this.localRig.knifeGroup.position.set(0.27 - arc * 0.34, 0.28 + arc * 0.08, -0.34 - arc * 0.24);
+        this.localRig.knifeGroup.rotation.set(-0.2 - arc * 0.95, arc * 1.15, -0.25 + arc * 0.75);
+      } else {
+        const reloadTilt = this.localReloading ? Math.sin(this.localReloadProgress * Math.PI) * 0.55 : 0;
+        this.localRig.rifleGroup.position.set(0.22, 0.35, -0.26 + this.recoilKickZ);
+        this.localRig.rifleGroup.rotation.set(reloadTilt + this.recoilKickZ * 0.8, 0, reloadTilt * 0.45);
+        this.localRig.knifeGroup.visible = false;
+      }
     }
 
     // 6. Timestamped Snapshot Interpolation for Remote Operators (zero stop-start jitter!)
@@ -1849,8 +2030,26 @@ export class SniperGameEngine {
       rv.rig.leftLeg.rotation.x = s;
       rv.rig.rightLeg.rotation.x = -s;
 
-      // Scope glint visible when opponent is aiming down sights toward camera!
-      rv.rig.scopeGlint.visible = rv.state.aiming && rv.state.zoomLevel >= 1;
+      // Remote operator weapon pose (sniper vs back-slung rifle + animated K-Bar knife)
+      if (rv.knifeSwingTimer > 0) {
+        rv.knifeSwingTimer = Math.max(0, rv.knifeSwingTimer - dt);
+      }
+      if (rv.state.weapon === 'knife') {
+        rv.rig.rifleGroup.position.set(-0.08, 0.32, 0.24);
+        rv.rig.rifleGroup.rotation.set(0.32, 0, -0.68);
+        rv.rig.knifeGroup.visible = true;
+        const swingProg = rv.knifeSwingTimer > 0 ? 1 - rv.knifeSwingTimer / 0.28 : 0;
+        const arc = Math.sin(swingProg * Math.PI);
+        rv.rig.knifeGroup.position.set(0.27 - arc * 0.34, 0.28 + arc * 0.08, -0.34 - arc * 0.24);
+        rv.rig.knifeGroup.rotation.set(-0.2 - arc * 0.95, arc * 1.15, -0.25 + arc * 0.75);
+        rv.rig.scopeGlint.visible = false;
+      } else {
+        rv.rig.rifleGroup.position.set(0.22, 0.35, -0.26);
+        rv.rig.rifleGroup.rotation.set(0, 0, 0);
+        rv.rig.knifeGroup.visible = false;
+        // Scope glint visible when opponent is aiming down sights toward camera!
+        rv.rig.scopeGlint.visible = rv.state.aiming && rv.state.zoomLevel >= 1;
+      }
       rv.rig.shieldRing.visible = rv.state.spawnProtected;
 
       // Keep floating nameplate & health bar snug above crouched/leaned head
@@ -2090,6 +2289,7 @@ export class SniperGameEngine {
       reloadProgress,
       aiming: this.aiming,
       zoomLevel: this.zoomLevel,
+      activeWeapon: this.activeWeapon,
       crouching: this.crouching,
       lean: this.targetLean,
       crosshairSpread: spread,
@@ -2121,6 +2321,7 @@ export class SniperGameEngine {
       prev.reloadProgress === next.reloadProgress &&
       prev.aiming === next.aiming &&
       prev.zoomLevel === next.zoomLevel &&
+      prev.activeWeapon === next.activeWeapon &&
       prev.crouching === next.crouching &&
       prev.lean === next.lean &&
       prev.crosshairSpread === next.crosshairSpread &&
@@ -2182,6 +2383,10 @@ export class SniperGameEngine {
       e.preventDefault();
       this.crouching = false;
       this.jumpQueued = true;
+    } else if ((e.code === 'Digit1' || e.code === 'Numpad1') && !e.repeat) {
+      this.equipWeapon('sniper');
+    } else if ((e.code === 'Digit2' || e.code === 'Numpad2') && !e.repeat) {
+      this.equipWeapon('knife');
     } else if (e.code === 'KeyC' && !e.repeat) {
       this.triggerCrouchToggle();
     } else if (e.code === 'KeyQ' && !e.repeat) {
