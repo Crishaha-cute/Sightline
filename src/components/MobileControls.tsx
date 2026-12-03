@@ -1,8 +1,10 @@
 import React, { useRef, useState } from 'react';
 import { ArrowUp, Crosshair, ListOrdered, Pause, RotateCw, ZoomIn } from 'lucide-react';
+import type { MobileHudItemLayout, MobileHudLayout } from '../shared/mobileHudLayout.ts';
 import type { ZoomLevel } from '../shared/types.ts';
 
 interface MobileControlsProps {
+  layout: MobileHudLayout;
   aiming: boolean;
   zoomLevel: ZoomLevel;
   crouching: boolean;
@@ -20,7 +22,17 @@ interface MobileControlsProps {
   onScoreboardToggle: () => void;
 }
 
+function posStyle(item: MobileHudItemLayout): React.CSSProperties {
+  return {
+    left: `${item.x}%`,
+    top: `${item.y}%`,
+    transform: `translate(-50%, -50%) scale(${item.scale})`,
+    opacity: item.opacity,
+  };
+}
+
 export const MobileControls: React.FC<MobileControlsProps> = ({
+  layout,
   aiming,
   zoomLevel,
   crouching,
@@ -47,6 +59,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     const el = joyRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
+    const scale = Math.max(0.5, layout.joystick.scale || 1);
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
     const maxR = rect.width * 0.42;
@@ -57,7 +70,8 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
       dx = (dx / dist) * maxR;
       dy = (dy / dist) * maxR;
     }
-    setKnobOffset({ x: dx, y: dy });
+    // Divide visual offset by element CSS scale so knob stays centered inside scaled ring
+    setKnobOffset({ x: dx / scale, y: dy / scale });
     const normX = dx / maxR;
     const normY = -dy / maxR; // up is forward (+1)
     const sprint = !crouching && dist > maxR * 0.85 && normY > 0.45;
@@ -124,23 +138,32 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     }
   };
 
+  const stopTouch = (e: React.TouchEvent) => {
+    e.stopPropagation();
+  };
+
   const zoomText = zoomLevel === 1 ? '2X' : zoomLevel === 2 ? '4X' : zoomLevel === 3 ? '8X' : 'Zoom';
 
   return (
     <div className="fixed inset-0 z-15 pointer-events-none select-none">
-      {/* Right-side invisible touch-drag zone for rotating camera */}
+      {/* Full-screen background look-drag zone (works with any custom / left-handed HUD placement) */}
       <div
-        className="fixed inset-y-0 right-0 w-[62%] pointer-events-auto"
+        className="fixed inset-0 pointer-events-auto"
         onTouchStart={handleLookStart}
         onTouchMove={handleLookMove}
         onTouchEnd={handleLookEnd}
         onTouchCancel={handleLookEnd}
       />
 
-      {/* Top-Left Compact Pause & Scoreboard Triggers */}
-      <div className="fixed top-4 left-4 flex items-center gap-2 pointer-events-auto">
+      {/* Pause & Scoreboard Cluster */}
+      <div
+        style={posStyle(layout.topActions)}
+        onTouchStart={stopTouch}
+        className="fixed flex items-center gap-2 pointer-events-auto"
+      >
         <button
           type="button"
+          onTouchStart={stopTouch}
           onPointerDown={(e) => {
             e.stopPropagation();
             e.preventDefault();
@@ -153,6 +176,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
         </button>
         <button
           type="button"
+          onTouchStart={stopTouch}
           onPointerDown={(e) => {
             e.stopPropagation();
             e.preventDefault();
@@ -165,14 +189,15 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
         </button>
       </div>
 
-      {/* Bottom-Left Virtual Movement Joystick */}
+      {/* Virtual Movement Joystick */}
       <div
         ref={joyRef}
+        style={posStyle(layout.joystick)}
         onTouchStart={handleJoyStart}
         onTouchMove={handleJoyMove}
         onTouchEnd={handleJoyEnd}
         onTouchCancel={handleJoyEnd}
-        className="fixed bottom-6 left-6 w-32 h-32 rounded-full bg-[#0B0F17]/65 border-2 border-white/18 flex items-center justify-center pointer-events-auto"
+        className="fixed w-32 h-32 rounded-full bg-[#0B0F17]/65 border-2 border-white/18 flex items-center justify-center pointer-events-auto touch-none"
       >
         <div
           className="w-12 h-12 rounded-full bg-[#E5A024]/85 border border-white/30 shadow-lg"
@@ -182,136 +207,148 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
         />
       </div>
 
-      {/* Bottom-Right Ergonomic Action Cluster */}
-      <div className="fixed bottom-6 right-6 flex flex-col items-end gap-3 pointer-events-auto">
-        {/* Stance & Peek Row: Lean L, Lean R, Crouch */}
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              e.preventDefault();
-              onLeanToggle(-1);
-            }}
-            aria-label="Lean Left"
-            className={`w-11 h-11 rounded-full border text-xs font-mono-tabular font-bold flex items-center justify-center active:scale-95 touch-manipulation ${
-              lean === -1
-                ? 'bg-[#E5A024] border-white text-slate-950'
-                : 'bg-[#0B0F17]/85 border-white/18 text-slate-100'
-            }`}
-          >
-            Q
-          </button>
+      {/* Lean Left (Q) */}
+      <button
+        type="button"
+        style={posStyle(layout.leanLeft)}
+        onTouchStart={stopTouch}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          onLeanToggle(-1);
+        }}
+        aria-label="Lean Left"
+        className={`fixed w-11 h-11 rounded-full border text-xs font-mono-tabular font-bold flex items-center justify-center active:scale-95 pointer-events-auto touch-manipulation ${
+          lean === -1
+            ? 'bg-[#E5A024] border-white text-slate-950'
+            : 'bg-[#0B0F17]/85 border-white/18 text-slate-100'
+        }`}
+      >
+        Q
+      </button>
 
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              e.preventDefault();
-              onLeanToggle(1);
-            }}
-            aria-label="Lean Right"
-            className={`w-11 h-11 rounded-full border text-xs font-mono-tabular font-bold flex items-center justify-center active:scale-95 touch-manipulation ${
-              lean === 1
-                ? 'bg-[#E5A024] border-white text-slate-950'
-                : 'bg-[#0B0F17]/85 border-white/18 text-slate-100'
-            }`}
-          >
-            E
-          </button>
+      {/* Lean Right (E) */}
+      <button
+        type="button"
+        style={posStyle(layout.leanRight)}
+        onTouchStart={stopTouch}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          onLeanToggle(1);
+        }}
+        aria-label="Lean Right"
+        className={`fixed w-11 h-11 rounded-full border text-xs font-mono-tabular font-bold flex items-center justify-center active:scale-95 pointer-events-auto touch-manipulation ${
+          lean === 1
+            ? 'bg-[#E5A024] border-white text-slate-950'
+            : 'bg-[#0B0F17]/85 border-white/18 text-slate-100'
+        }`}
+      >
+        E
+      </button>
 
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              e.preventDefault();
-              onCrouchToggle();
-            }}
-            aria-label="Crouch"
-            className={`h-11 px-3 rounded-full border text-xs font-mono-tabular font-bold flex items-center justify-center active:scale-95 touch-manipulation ${
-              crouching
-                ? 'bg-[#E5A024] border-white text-slate-950'
-                : 'bg-[#0B0F17]/85 border-white/18 text-slate-100'
-            }`}
-          >
-            CRCH
-          </button>
-        </div>
+      {/* Crouch (CRCH) */}
+      <button
+        type="button"
+        style={posStyle(layout.crouch)}
+        onTouchStart={stopTouch}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          onCrouchToggle();
+        }}
+        aria-label="Crouch"
+        className={`fixed h-11 px-3 rounded-full border text-xs font-mono-tabular font-bold flex items-center justify-center active:scale-95 pointer-events-auto touch-manipulation ${
+          crouching
+            ? 'bg-[#E5A024] border-white text-slate-950'
+            : 'bg-[#0B0F17]/85 border-white/18 text-slate-100'
+        }`}
+      >
+        CRCH
+      </button>
 
-        {/* Upper Utility Row: Zoom, Reload, Jump */}
-        <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              e.preventDefault();
-              onZoomCycle();
-            }}
-            className="min-w-12 h-12 px-3 rounded-full bg-[#0B0F17]/85 border border-white/18 text-xs font-mono-tabular font-bold text-slate-100 flex items-center justify-center gap-1 active:scale-95 touch-manipulation"
-          >
-            <ZoomIn className="w-3.5 h-3.5 text-[#E5A024]" />
-            <span>{zoomText}</span>
-          </button>
+      {/* Zoom Cycle */}
+      <button
+        type="button"
+        style={posStyle(layout.zoom)}
+        onTouchStart={stopTouch}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          onZoomCycle();
+        }}
+        className="fixed min-w-12 h-12 px-3 rounded-full bg-[#0B0F17]/85 border border-white/18 text-xs font-mono-tabular font-bold text-slate-100 flex items-center justify-center gap-1 active:scale-95 pointer-events-auto touch-manipulation"
+      >
+        <ZoomIn className="w-3.5 h-3.5 text-[#E5A024]" />
+        <span>{zoomText}</span>
+      </button>
 
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              e.preventDefault();
-              onReload();
-            }}
-            aria-label="Reload"
-            className="w-12 h-12 rounded-full bg-[#0B0F17]/85 border border-white/18 text-slate-100 flex items-center justify-center active:scale-95 touch-manipulation"
-          >
-            <RotateCw className="w-4 h-4" />
-          </button>
+      {/* Reload */}
+      <button
+        type="button"
+        style={posStyle(layout.reload)}
+        onTouchStart={stopTouch}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          onReload();
+        }}
+        aria-label="Reload"
+        className="fixed w-12 h-12 rounded-full bg-[#0B0F17]/85 border border-white/18 text-slate-100 flex items-center justify-center active:scale-95 pointer-events-auto touch-manipulation"
+      >
+        <RotateCw className="w-4 h-4" />
+      </button>
 
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              e.preventDefault();
-              onJump();
-            }}
-            aria-label="Jump"
-            className="w-12 h-12 rounded-full bg-[#0B0F17]/85 border border-white/18 text-slate-100 flex items-center justify-center active:scale-95 touch-manipulation"
-          >
-            <ArrowUp className="w-4 h-4" />
-          </button>
-        </div>
+      {/* Jump */}
+      <button
+        type="button"
+        style={posStyle(layout.jump)}
+        onTouchStart={stopTouch}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          onJump();
+        }}
+        aria-label="Jump"
+        className="fixed w-12 h-12 rounded-full bg-[#0B0F17]/85 border border-white/18 text-slate-100 flex items-center justify-center active:scale-95 pointer-events-auto touch-manipulation"
+      >
+        <ArrowUp className="w-4 h-4" />
+      </button>
 
-        {/* Lower Combat Row: Aim Toggle + Large Shoot Button */}
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              e.preventDefault();
-              onAimToggle();
-            }}
-            className={`w-16 h-16 rounded-full border-2 flex flex-col items-center justify-center text-[11px] font-display font-bold active:scale-95 touch-manipulation ${
-              aiming
-                ? 'bg-[#E5A024] border-white text-slate-950'
-                : 'bg-[#0B0F17]/88 border-white/22 text-slate-100'
-            }`}
-          >
-            <Crosshair className="w-5 h-5" />
-            <span>AIM</span>
-          </button>
+      {/* Scope / Aim Toggle */}
+      <button
+        type="button"
+        style={posStyle(layout.aim)}
+        onTouchStart={stopTouch}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          onAimToggle();
+        }}
+        className={`fixed w-16 h-16 rounded-full border-2 flex flex-col items-center justify-center text-[11px] font-display font-bold active:scale-95 pointer-events-auto touch-manipulation ${
+          aiming
+            ? 'bg-[#E5A024] border-white text-slate-950'
+            : 'bg-[#0B0F17]/88 border-white/22 text-slate-100'
+        }`}
+      >
+        <Crosshair className="w-5 h-5" />
+        <span>AIM</span>
+      </button>
 
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              e.preventDefault();
-              onShoot();
-            }}
-            className="w-20 h-20 rounded-full bg-red-600/92 active:bg-red-500 border-2 border-red-300/70 text-white font-display font-bold text-sm tracking-wider flex items-center justify-center shadow-xl active:scale-95 touch-manipulation"
-          >
-            FIRE
-          </button>
-        </div>
-      </div>
+      {/* Shoot Button */}
+      <button
+        type="button"
+        style={posStyle(layout.fire)}
+        onTouchStart={stopTouch}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          onShoot();
+        }}
+        className="fixed w-20 h-20 rounded-full bg-red-600/92 active:bg-red-500 border-2 border-red-300/70 text-white font-display font-bold text-sm tracking-wider flex items-center justify-center shadow-xl active:scale-95 pointer-events-auto touch-manipulation"
+      >
+        FIRE
+      </button>
     </div>
   );
 };

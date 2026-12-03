@@ -1,14 +1,20 @@
 import React from 'react';
-import { HelpCircle, LogOut, Play, Settings, Volume2, VolumeX, X } from 'lucide-react';
+import { HelpCircle, LogOut, Move, Play, Settings, Volume2, VolumeX, X } from 'lucide-react';
 import type { GraphicsQuality, UserSettings } from '../shared/types.ts';
 
 interface SettingsModalProps {
   settings: UserSettings;
   onChange: (next: UserSettings) => void;
+  onCustomizeMobileHud?: () => void;
   onClose: () => void;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange, onClose }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  settings,
+  onChange,
+  onCustomizeMobileHud,
+  onClose,
+}) => {
   const update = <K extends keyof UserSettings>(key: K, val: UserSettings[K]) => {
     onChange({ ...settings, [key]: val });
   };
@@ -166,6 +172,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
                 {settings.showMobileControls ? 'Shown' : 'Hidden'}
               </button>
             </div>
+
+            {onCustomizeMobileHud && (
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={onCustomizeMobileHud}
+                  className="w-full h-9 px-3 rounded-lg bg-[#161F2D] hover:bg-[#222F44] border border-white/12 text-slate-100 text-xs font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Move className="w-3.5 h-3.5 text-[#E5A024]" />
+                  <span>Customize Mobile HUD Placement</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -239,7 +258,8 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ onClose }) => {
               <h3 className="font-display text-sm font-semibold text-white mb-2.5">Mobile &amp; Rooms</h3>
               <ul className="space-y-2 text-xs text-slate-300">
                 <li>Use the left thumbstick to walk or push past the outer ring to sprint.</li>
-                <li>Drag the right side of the screen to aim smoothly; tap AIM and Zoom to cycle optics.</li>
+                <li>Drag empty screen space to aim smoothly; tap AIM, CRCH, and Q/E to toggle scope, crouch, and lean.</li>
+                <li>Open Settings → Customize Mobile HUD to drag controls anywhere, resize them, or switch presets (2-Thumb, 4-Finger Claw, Left-Handed).</li>
                 <li>Create a room to generate a 6-character code and share it with 1–7 friends (no account required).</li>
                 <li>All hits, damage, and eliminations are validated authoritatively on the server.</li>
               </ul>
@@ -264,8 +284,10 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ onClose }) => {
 interface PauseModalProps {
   mode: 'multiplayer' | 'practice';
   roomCode?: string;
+  showMobileControls?: boolean;
   onResume: () => void;
   onOpenSettings: () => void;
+  onCustomizeMobileHud?: () => void;
   onOpenHowToPlay: () => void;
   onLeave: () => void;
 }
@@ -273,8 +295,10 @@ interface PauseModalProps {
 export const PauseModal: React.FC<PauseModalProps> = ({
   mode,
   roomCode,
+  showMobileControls,
   onResume,
   onOpenSettings,
+  onCustomizeMobileHud,
   onOpenHowToPlay,
   onLeave,
 }) => {
@@ -306,6 +330,16 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             <Settings className="w-3.5 h-3.5" />
             <span>Settings</span>
           </button>
+          {showMobileControls && onCustomizeMobileHud && (
+            <button
+              type="button"
+              onClick={onCustomizeMobileHud}
+              className="w-full h-10 rounded-lg bg-[#182130] hover:bg-[#222F44] border border-white/10 text-slate-100 text-xs font-medium flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Move className="w-3.5 h-3.5 text-[#E5A024]" />
+              <span>Customize Mobile HUD</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenHowToPlay}

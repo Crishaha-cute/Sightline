@@ -3,11 +3,17 @@ import { GameHud } from './components/GameHud.tsx';
 import { LobbyScreen } from './components/LobbyScreen.tsx';
 import { MainMenu } from './components/MainMenu.tsx';
 import { MobileControls } from './components/MobileControls.tsx';
+import { MobileHudEditor } from './components/MobileHudEditor.tsx';
 import { HowToPlayModal, PauseModal, SettingsModal } from './components/Modals.tsx';
 import { VictoryScreen } from './components/VictoryScreen.tsx';
 import { MultiplayerClient } from './game/MultiplayerClient.ts';
 import { SniperGameEngine, type HudTelemetry } from './game/SniperGameEngine.ts';
 import { SoundEngine } from './game/SoundEngine.ts';
+import {
+  loadMobileHudLayout,
+  saveMobileHudLayout,
+  type MobileHudLayout,
+} from './shared/mobileHudLayout.ts';
 import {
   DEFAULT_USER_SETTINGS,
   SNIPER_CONFIG,
@@ -112,6 +118,8 @@ export default function App() {
   const [scoreboardOpen, setScoreboardOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [howToPlayOpen, setHowToPlayOpen] = useState(false);
+  const [mobileHudLayout, setMobileHudLayout] = useState<MobileHudLayout>(() => loadMobileHudLayout());
+  const [hudEditorOpen, setHudEditorOpen] = useState(false);
 
   const hitTimeoutRef = useRef<number | null>(null);
   const noticeTimeoutRef = useRef<number | null>(null);
@@ -274,6 +282,24 @@ export default function App() {
   const handleSettingsChange = (next: UserSettings) => {
     setSettings(next);
     engineRef.current?.updateSettings(next);
+  };
+
+  const handleOpenHudEditor = () => {
+    soundRef.current?.playUiClick();
+    setSettingsOpen(false);
+    setHudEditorOpen(true);
+  };
+
+  const handleSaveMobileHudLayout = (next: MobileHudLayout) => {
+    soundRef.current?.playUiClick();
+    setMobileHudLayout(next);
+    saveMobileHudLayout(next);
+    if (!settings.showMobileControls) {
+      const updated = { ...settings, showMobileControls: true };
+      setSettings(updated);
+      engineRef.current?.updateSettings(updated);
+    }
+    setHudEditorOpen(false);
   };
 
   const handlePreviewMapChange = (mapId: MapId) => {
@@ -484,8 +510,9 @@ export default function App() {
             onRequestPointerLock={() => engineRef.current?.requestPointerLock()}
           />
 
-          {settings.showMobileControls && !paused && (
+          {settings.showMobileControls && !paused && !hudEditorOpen && (
             <MobileControls
+              layout={mobileHudLayout}
               aiming={hud.aiming}
               zoomLevel={hud.zoomLevel}
               crouching={hud.crouching}
@@ -507,12 +534,14 @@ export default function App() {
             />
           )}
 
-          {paused && !settingsOpen && !howToPlayOpen && (
+          {paused && !settingsOpen && !howToPlayOpen && !hudEditorOpen && (
             <PauseModal
               mode={screen === 'playing' ? 'multiplayer' : 'practice'}
               roomCode={room?.code}
+              showMobileControls={settings.showMobileControls}
               onResume={handleResume}
               onOpenSettings={() => setSettingsOpen(true)}
+              onCustomizeMobileHud={handleOpenHudEditor}
               onOpenHowToPlay={() => setHowToPlayOpen(true)}
               onLeave={handleLeaveRoom}
             />
@@ -532,12 +561,21 @@ export default function App() {
         />
       )}
 
-      {/* Global Settings & How to Play Modals */}
+      {/* Global Settings, Mobile HUD Editor & How to Play Modals */}
       {settingsOpen && (
         <SettingsModal
           settings={settings}
           onChange={handleSettingsChange}
+          onCustomizeMobileHud={handleOpenHudEditor}
           onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
+      {hudEditorOpen && (
+        <MobileHudEditor
+          layout={mobileHudLayout}
+          onSave={handleSaveMobileHudLayout}
+          onClose={() => setHudEditorOpen(false)}
         />
       )}
 
