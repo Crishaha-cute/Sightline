@@ -352,3 +352,20 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   fov: 68,
   showMobileControls: false,
 };
+
+export interface AuthStats {
+  kills: number;
+  deaths: number;
+  headshots: number;
+  wins: number;
+  matchesPlayed: number;
+}
+
+export interface AuthUser {
+  id: number;
+  username: string;
+  callsign: string;
+  createdAt: number;
+  stats: AuthStats;
+}
+

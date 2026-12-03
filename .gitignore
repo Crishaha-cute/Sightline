@@ -20,3 +20,12 @@ coverage/
 firebase-applet-config.json
 service-account*.json
 config.local.*
+
+# Local SQLite databases
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+

@@ -4,6 +4,8 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { Server as SocketIOServer } from 'socket.io';
+import { createAuthRouter } from './server/authRoutes.ts';
+import { SightlineDb } from './server/db.ts';
 import { GameServer } from './server/gameServer.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -16,7 +18,10 @@ async function startServer(): Promise<void> {
   const isProd = process.env.NODE_ENV === 'production';
 
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '64kb' }));
+
+  const db = new SightlineDb();
 
   // Attach Socket.IO to the same HTTP server on port 3000
   const io = new SocketIOServer(httpServer, {
@@ -28,7 +33,10 @@ async function startServer(): Promise<void> {
     maxHttpBufferSize: 16 * 1024,
   });
 
-  const gameServer = new GameServer(io);
+  const gameServer = new GameServer(io, db);
+
+  // SQLite-backed operator authentication API
+  app.use('/api/auth', createAuthRouter(db));
 
   // Health & room telemetry API endpoint
   app.get('/api/health', (_req, res) => {
@@ -79,6 +87,7 @@ async function startServer(): Promise<void> {
   const shutdown = () => {
     gameServer.dispose();
     io.close();
+    db.close();
     httpServer.close(() => {
       process.exit(0);
     });

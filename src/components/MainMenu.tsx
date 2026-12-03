@@ -1,11 +1,28 @@
 import React, { useState } from 'react';
-import { Crosshair, HelpCircle, Play, Plus, Settings, Target, Users } from 'lucide-react';
+import {
+  Check,
+  Crosshair,
+  HelpCircle,
+  LogIn,
+  LogOut,
+  Play,
+  Plus,
+  Settings,
+  ShieldCheck,
+  Target,
+  User,
+  Users,
+} from 'lucide-react';
 import { MAP_LIST } from '../shared/maps.ts';
-import type { MapId } from '../shared/types.ts';
+import type { AuthUser, MapId } from '../shared/types.ts';
 
 interface MainMenuProps {
   nickname: string;
   onNicknameChange: (value: string) => void;
+  authUser: AuthUser | null;
+  onOpenAuth: () => void;
+  onLogout: () => void;
+  onSaveCallsign: (callsign: string) => Promise<void>;
   initialJoinCode: string;
   connected: boolean;
   previewMapId: MapId;
@@ -23,6 +40,10 @@ interface MainMenuProps {
 export const MainMenu: React.FC<MainMenuProps> = ({
   nickname,
   onNicknameChange,
+  authUser,
+  onOpenAuth,
+  onLogout,
+  onSaveCallsign,
   initialJoinCode,
   connected,
   previewMapId,
@@ -38,14 +59,34 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 }) => {
   const [joinCode, setJoinCode] = useState(initialJoinCode);
   const [modeView, setModeView] = useState<'main' | 'play' | 'join'>(initialJoinCode ? 'join' : 'main');
+  const [savingCallsign, setSavingCallsign] = useState(false);
 
   const handleJoinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     onJoinRoom(joinCode);
   };
 
+  const callsignDirty =
+    authUser !== null && nickname.trim().length >= 2 && nickname.trim() !== authUser.callsign;
+
+  const kdDisplay = authUser
+    ? authUser.stats.deaths > 0
+      ? (authUser.stats.kills / authUser.stats.deaths).toFixed(2)
+      : authUser.stats.kills.toFixed(2)
+    : '0.00';
+
+  const handleSaveCallsignClick = async () => {
+    if (!callsignDirty || savingCallsign) return;
+    setSavingCallsign(true);
+    try {
+      await onSaveCallsign(nickname.trim());
+    } finally {
+      setSavingCallsign(false);
+    }
+  };
+
   return (
-    <div className="fixed inset-0 z-20 flex flex-col justify-between p-5 sm:p-8 lg:p-12 pointer-events-none">
+    <div className="fixed inset-0 z-20 flex flex-col justify-between p-4 sm:p-8 lg:p-12 overflow-y-auto pointer-events-none">
       {/* Subtle left-side contrast gradient scrim so typography stays razor sharp over 3D arena */}
       <div
         className="fixed inset-0 -z-10 pointer-events-none"
@@ -104,16 +145,89 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       </div>
 
       {/* Main Left-Aligned Tactical Control Stack */}
-      <div className="w-full max-w-md my-auto py-4 pointer-events-auto">
-        <div className="rounded-xl bg-[#0D121B]/92 border border-white/10 p-6 shadow-2xl space-y-5">
+      <div className="w-full max-w-md my-auto py-3 pointer-events-auto">
+        <div className="rounded-xl bg-[#0D121B]/92 border border-white/10 p-5 sm:p-6 shadow-2xl space-y-4">
+          {/* Operator Account Status Bar */}
+          {authUser ? (
+            <div className="rounded-lg bg-[#131A26] border border-emerald-500/25 px-3.5 py-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span className="text-xs font-semibold text-white truncate">
+                    @{authUser.username}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+                >
+                  <LogOut className="w-3 h-3" />
+                  <span>Sign Out</span>
+                </button>
+              </div>
+              <div className="grid grid-cols-4 gap-1.5 pt-1.5 border-t border-white/8 text-center font-mono-tabular">
+                <div>
+                  <div className="text-[10px] text-slate-400 uppercase">Wins</div>
+                  <div className="text-xs font-bold text-[#E5A024]">{authUser.stats.wins}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-400 uppercase">Kills</div>
+                  <div className="text-xs font-bold text-slate-100">{authUser.stats.kills}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-400 uppercase">HS</div>
+                  <div className="text-xs font-bold text-sky-300">{authUser.stats.headshots}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-400 uppercase">K/D</div>
+                  <div className="text-xs font-bold text-emerald-300">{kdDisplay}</div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-3 rounded-lg bg-[#131A26] border border-white/8 px-3.5 py-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <User className="w-4 h-4 text-slate-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-slate-200 leading-tight">Guest Operator</div>
+                  <div className="text-[11px] text-slate-400 leading-tight truncate">
+                    Sign in to save career stats
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenAuth}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#E5A024]/15 hover:bg-[#E5A024]/25 border border-[#E5A024]/40 text-[#E5A024] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                <span>Sign In</span>
+              </button>
+            </div>
+          )}
+
           {/* Callsign / Nickname Field */}
           <div>
-            <label
-              htmlFor="player-nickname"
-              className="block text-xs font-medium text-slate-300 mb-1.5"
-            >
-              Player Nickname
-            </label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label
+                htmlFor="player-nickname"
+                className="block text-xs font-medium text-slate-300"
+              >
+                Player Nickname
+              </label>
+              {callsignDirty && (
+                <button
+                  type="button"
+                  disabled={savingCallsign}
+                  onClick={() => void handleSaveCallsignClick()}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#E5A024] hover:text-[#F2AF32] cursor-pointer disabled:opacity-50"
+                >
+                  <Check className="w-3 h-3" />
+                  <span>{savingCallsign ? 'Saving...' : 'Save to Account'}</span>
+                </button>
+              )}
+            </div>
             <input
               id="player-nickname"
               type="text"
@@ -309,7 +423,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
           {/* Clean unboxed room metadata line */}
           <div className="pt-2 border-t border-white/8 flex items-center justify-between text-xs text-slate-400">
-            <span>M98 Sniper Only · 2–8 Players</span>
+            <span>M98 Sniper &amp; K-Bar · 2–8 Players</span>
             <span className={connected ? 'text-emerald-400' : 'text-amber-400'}>
               {connected ? 'Server Ready' : 'Connecting...'}
             </span>
@@ -320,7 +434,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       {/* Bottom Control Hint & Developer Credit */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-400 pointer-events-auto">
         <p className="tracking-wide">
-          WASD Move · C Crouch · Q/E Lean · LMB Shoot · RMB Scope · Scroll/F Zoom · R Reload · Esc Pause
+          WASD Move · 1/2 Weapon · C Crouch · Q/E Lean · LMB Shoot · RMB Scope · Scroll/F Zoom · R Reload · Esc Pause
         </p>
         <p className="text-slate-400/90 whitespace-nowrap shrink-0">
           Developed by <span className="text-slate-200 font-medium">Cris Manzano</span>

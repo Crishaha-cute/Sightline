@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import type { Server as SocketIOServer, Socket } from 'socket.io';
 import { getMapById, groundHeightAt } from '../src/shared/maps.ts';
 import { getPlayerEyePosition, raycastPlayers, raycastWorld, stepPlayerPhysics } from '../src/shared/physics.ts';
+import type { SightlineDb } from './db.ts';
 import {
   DEFAULT_ROOM_SETTINGS,
   KNIFE_CONFIG,
@@ -31,6 +32,7 @@ import {
 
 interface ServerPlayer {
   id: string;
+  userId: number | null;
   name: string;
   color: string;
   ready: boolean;
@@ -148,22 +150,39 @@ function clampFinite(val: unknown, min: number, max: number, fallback: number): 
 
 export class GameServer {
   private io: SocketIOServer;
+  private db: SightlineDb | null;
   private rooms: Map<string, ServerRoom>;
   private socketToRoom: Map<string, string>;
+  private socketToUserId: Map<string, number>;
   private actionRates: Map<string, RateBucket>;
   private tickTimer: ReturnType<typeof setInterval> | null;
   private cleanupTimer: ReturnType<typeof setInterval> | null;
 
-  constructor(io: SocketIOServer) {
+  constructor(io: SocketIOServer, db?: SightlineDb) {
     this.io = io;
+    this.db = db ?? null;
     this.rooms = new Map();
     this.socketToRoom = new Map();
+    this.socketToUserId = new Map();
     this.actionRates = new Map();
     this.tickTimer = null;
     this.cleanupTimer = null;
 
     this.bindSocketHandlers();
     this.startLoops();
+  }
+
+  private resolveSocketAuth(socket: Socket, rawToken: unknown): void {
+    if (!this.db || typeof rawToken !== 'string' || !rawToken.trim()) {
+      this.socketToUserId.delete(socket.id);
+      return;
+    }
+    const user = this.db.getUserBySessionToken(rawToken.trim());
+    if (user) {
+      this.socketToUserId.set(socket.id, user.id);
+    } else {
+      this.socketToUserId.delete(socket.id);
+    }
   }
 
   public getStats(): { rooms: number; players: number } {
@@ -185,6 +204,7 @@ export class GameServer {
     }
     this.rooms.clear();
     this.socketToRoom.clear();
+    this.socketToUserId.clear();
     this.actionRates.clear();
   }
 
@@ -268,6 +288,7 @@ export class GameServer {
   private createServerPlayer(id: string, name: string, color: string): ServerPlayer {
     return {
       id,
+      userId: this.socketToUserId.get(id) ?? null,
       name,
       color,
       ready: false,
@@ -687,6 +708,24 @@ export class GameServer {
       standings,
     };
 
+    if (this.db) {
+      for (const p of room.players.values()) {
+        const uid = p.userId ?? this.socketToUserId.get(p.id) ?? null;
+        if (uid !== null) {
+          try {
+            this.db.recordMatchStats(uid, {
+              kills: p.kills,
+              deaths: p.deaths,
+              headshots: p.headshots,
+              won: winner ? p.id === winner.id : false,
+            });
+          } catch (err) {
+            console.error('[SIGHTLINE] Failed to record match stats:', err);
+          }
+        }
+      }
+    }
+
     this.broadcastRoomState(room);
     this.io.to(room.code).emit('game:ended', payload);
   }
@@ -732,6 +771,25 @@ export class GameServer {
 
   private bindSocketHandlers(): void {
     this.io.on('connection', (socket: Socket) => {
+      // Resolve optional authenticated session from handshake
+      const authHandshake = socket.handshake.auth as { token?: unknown } | undefined;
+      if (authHandshake?.token) {
+        this.resolveSocketAuth(socket, authHandshake.token);
+      }
+
+      // Allow client to attach or clear its authenticated session on sign-in / sign-out
+      socket.on('auth:identify', (payload: { token?: unknown }) => {
+        this.resolveSocketAuth(socket, payload?.token ?? null);
+        const code = this.socketToRoom.get(socket.id);
+        if (code) {
+          const room = this.rooms.get(code);
+          const player = room?.players.get(socket.id);
+          if (player) {
+            player.userId = this.socketToUserId.get(socket.id) ?? null;
+          }
+        }
+      });
+
       // Lightweight latency ping
       socket.on('net:ping', (clientTime: unknown, ack?: (serverTime: number) => void) => {
         if (typeof ack === 'function') {
@@ -1380,6 +1438,7 @@ export class GameServer {
       // DISCONNECT
       socket.on('disconnect', () => {
         this.actionRates.delete(socket.id);
+        this.socketToUserId.delete(socket.id);
         this.leaveCurrentRoom(socket);
       });
     });

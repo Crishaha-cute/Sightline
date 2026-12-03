@@ -29,6 +29,7 @@ export class MultiplayerClient {
   private handlers: MultiplayerHandlers;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private lastPingMs = 0;
+  private authToken: string | null = null;
 
   constructor(handlers: MultiplayerHandlers) {
     this.handlers = handlers;
@@ -42,6 +43,9 @@ export class MultiplayerClient {
     });
 
     this.socket.on('connect', () => {
+      if (this.authToken) {
+        this.socket.emit('auth:identify', { token: this.authToken });
+      }
       this.handlers.onConnectionChange(true, this.lastPingMs);
       this.measurePing();
     });
@@ -91,6 +95,14 @@ export class MultiplayerClient {
 
   public get connected(): boolean {
     return this.socket.connected;
+  }
+
+  public setAuthToken(token: string | null): void {
+    this.authToken = token;
+    this.socket.auth = token ? { token } : {};
+    if (this.socket.connected) {
+      this.socket.emit('auth:identify', { token });
+    }
   }
 
   private measurePing(): void {

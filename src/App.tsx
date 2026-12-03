@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { RotateCw } from 'lucide-react';
+import { AuthModal } from './components/AuthModal.tsx';
 import { GameHud } from './components/GameHud.tsx';
 import { LobbyScreen } from './components/LobbyScreen.tsx';
 import { MainMenu } from './components/MainMenu.tsx';
@@ -18,6 +19,7 @@ import {
 import {
   DEFAULT_USER_SETTINGS,
   SNIPER_CONFIG,
+  type AuthUser,
   type HitConfirmEvent,
   type KillFeedEntry,
   type MapId,
@@ -180,6 +182,11 @@ export default function App() {
   screenRef.current = screen;
 
   const [nickname, setNickname] = useState<string>(() => generateDefaultNickname());
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const authTokenRef = useRef<string | null>(null);
+  authTokenRef.current = authToken;
+  const [authModalOpen, setAuthModalOpen] = useState(false);
   const [initialJoinCode] = useState<string>(() => getInitialJoinCode());
   const [previewMapId, setPreviewMapId] = useState<MapId>('outpost_ridge');
   const [settings, setSettings] = useState<UserSettings>(() => {
@@ -400,6 +407,18 @@ export default function App() {
         setPaused(false);
         setScoreboardOpen(false);
         setScreen('ended');
+        // Refresh SQLite career stats for signed-in operator
+        const token = authTokenRef.current;
+        if (token) {
+          fetch('/api/auth/me', {
+            headers: { Authorization: `Bearer ${token}` },
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data: { user?: AuthUser } | null) => {
+              if (data?.user) setAuthUser(data.user);
+            })
+            .catch(() => {});
+        }
       },
     });
     mpRef.current = mp;
@@ -499,6 +518,55 @@ export default function App() {
   const handleSettingsChange = (next: UserSettings) => {
     setSettings(next);
     engineRef.current?.updateSettings(next);
+  };
+
+  const handleAuthSuccess = (user: AuthUser, token: string) => {
+    soundRef.current?.playUiClick();
+    setAuthUser(user);
+    setAuthToken(token);
+    setNickname(user.callsign);
+    setAuthModalOpen(false);
+    setError(null);
+    mpRef.current?.setAuthToken(token);
+  };
+
+  const handleLogout = () => {
+    soundRef.current?.playUiClick();
+    const token = authTokenRef.current;
+    setAuthUser(null);
+    setAuthToken(null);
+    mpRef.current?.setAuthToken(null);
+    if (token) {
+      fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {});
+    }
+  };
+
+  const handleSaveCallsign = async (nextCallsign: string) => {
+    const token = authTokenRef.current;
+    if (!token) return;
+    try {
+      const res = await fetch('/api/auth/callsign', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ callsign: nextCallsign }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { user?: AuthUser; error?: string };
+      if (!res.ok || !data.user) {
+        setError(data.error || 'Could not save callsign.');
+        return;
+      }
+      soundRef.current?.playUiClick();
+      setAuthUser(data.user);
+      setNickname(data.user.callsign);
+    } catch {
+      setError('Could not save callsign right now.');
+    }
   };
 
   const handleOpenHudEditor = () => {
@@ -708,6 +776,13 @@ export default function App() {
         <MainMenu
           nickname={nickname}
           onNicknameChange={setNickname}
+          authUser={authUser}
+          onOpenAuth={() => {
+            soundRef.current?.playUiClick();
+            setAuthModalOpen(true);
+          }}
+          onLogout={handleLogout}
+          onSaveCallsign={handleSaveCallsign}
           initialJoinCode={initialJoinCode}
           connected={connected}
           previewMapId={previewMapId}
@@ -844,6 +919,14 @@ export default function App() {
       )}
 
       {howToPlayOpen && <HowToPlayModal onClose={() => setHowToPlayOpen(false)} />}
+
+      {authModalOpen && (
+        <AuthModal
+          defaultCallsign={nickname}
+          onAuthSuccess={handleAuthSuccess}
+          onClose={() => setAuthModalOpen(false)}
+        />
+      )}
 
       {/* Mandatory Mobile Rotate-to-Landscape Overlay (Dungeon Zero style) */}
       {showRotateOverlay && (
