@@ -1,0 +1,1139 @@
+import crypto from 'crypto';
+import type { Server as SocketIOServer, Socket } from 'socket.io';
+import { getMapById, groundHeightAt } from '../src/shared/maps.ts';
+import { raycastPlayers, raycastWorld, stepPlayerPhysics } from '../src/shared/physics.ts';
+import {
+  DEFAULT_ROOM_SETTINGS,
+  OPERATOR_ACCENT_COLORS,
+  ROOM_LIMITS,
+  SNIPER_CONFIG,
+  type DamageEvent,
+  type HitConfirmEvent,
+  type KillFeedEntry,
+  type LobbyPlayer,
+  type MapId,
+  type MatchEndPayload,
+  type PlayerInputState,
+  type PlayerMatchSummary,
+  type PlayerNetState,
+  type RoomPhase,
+  type RoomSettings,
+  type RoomSnapshot,
+  type ShotBroadcast,
+  type Vec3,
+  type WorldSnapshot,
+  type ZoomLevel,
+} from '../src/shared/types.ts';
+
+interface ServerPlayer {
+  id: string;
+  name: string;
+  color: string;
+  ready: boolean;
+  pingMs: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  yaw: number;
+  pitch: number;
+  grounded: boolean;
+  sprinting: boolean;
+  aiming: boolean;
+  zoomLevel: ZoomLevel;
+  hp: number;
+  alive: boolean;
+  respawnAt: number;
+  spawnProtectedUntil: number;
+  ammo: number;
+  lastShotAt: number;
+  reloadingUntil: number;
+  reloadStartedAt: number;
+  kills: number;
+  deaths: number;
+  headshots: number;
+  shotsFired: number;
+  shotsHit: number;
+  lastProcessedSeq: number;
+  lastInputAt: number;
+}
+
+interface ServerRoom {
+  code: string;
+  hostId: string;
+  phase: RoomPhase;
+  settings: RoomSettings;
+  players: Map<string, ServerPlayer>;
+  createdAt: number;
+  lastActivityAt: number;
+  countdownEndsAt: number;
+  matchStartedAt: number;
+  matchEndsAt: number;
+}
+
+interface RateBucket {
+  count: number;
+  resetAt: number;
+}
+
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const ROOM_CODE_REGEX = /^[A-Z2-9]{6}$/;
+const ALLOWED_MAPS: ReadonlySet<MapId> = new Set(['outpost_ridge', 'canyon_foundry']);
+
+export function sanitizeNickname(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'Please enter a valid callsign.' };
+  }
+  // Strip any HTML/control characters and collapse whitespace
+  const cleaned = raw
+    .replace(/<[^>]*>/g, '')
+    .replace(/[^a-zA-Z0-9 _\-.]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (cleaned.length < ROOM_LIMITS.minNameLength) {
+    return { ok: false, error: `Nickname must be at least ${ROOM_LIMITS.minNameLength} characters.` };
+  }
+  if (cleaned.length > ROOM_LIMITS.maxNameLength) {
+    return { ok: true, value: cleaned.slice(0, ROOM_LIMITS.maxNameLength).trim() };
+  }
+  return { ok: true, value: cleaned };
+}
+
+export function sanitizeRoomCode(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const code = raw.toUpperCase().replace(/[^A-Z0-9]/g, '').trim();
+  return ROOM_CODE_REGEX.test(code) ? code : null;
+}
+
+function clampFinite(val: unknown, min: number, max: number, fallback: number): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
+  return Math.max(min, Math.min(max, val));
+}
+
+export class GameServer {
+  private io: SocketIOServer;
+  private rooms: Map<string, ServerRoom>;
+  private socketToRoom: Map<string, string>;
+  private actionRates: Map<string, RateBucket>;
+  private tickTimer: ReturnType<typeof setInterval> | null;
+  private cleanupTimer: ReturnType<typeof setInterval> | null;
+
+  constructor(io: SocketIOServer) {
+    this.io = io;
+    this.rooms = new Map();
+    this.socketToRoom = new Map();
+    this.actionRates = new Map();
+    this.tickTimer = null;
+    this.cleanupTimer = null;
+
+    this.bindSocketHandlers();
+    this.startLoops();
+  }
+
+  public getStats(): { rooms: number; players: number } {
+    let players = 0;
+    for (const room of this.rooms.values()) {
+      players += room.players.size;
+    }
+    return { rooms: this.rooms.size, players };
+  }
+
+  public dispose(): void {
+    if (this.tickTimer) {
+      clearInterval(this.tickTimer);
+      this.tickTimer = null;
+    }
+    if (this.cleanupTimer) {
+      clearInterval(this.cleanupTimer);
+      this.cleanupTimer = null;
+    }
+    this.rooms.clear();
+    this.socketToRoom.clear();
+    this.actionRates.clear();
+  }
+
+  private checkRateLimit(socketId: string, maxPerWindow: number, windowMs: number): boolean {
+    const now = Date.now();
+    const bucket = this.actionRates.get(socketId);
+    if (!bucket || now >= bucket.resetAt) {
+      this.actionRates.set(socketId, { count: 1, resetAt: now + windowMs });
+      return true;
+    }
+    bucket.count += 1;
+    return bucket.count <= maxPerWindow;
+  }
+
+  private generateUniqueRoomCode(): string {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const bytes = crypto.randomBytes(ROOM_LIMITS.codeLength);
+      let code = '';
+      for (let i = 0; i < ROOM_LIMITS.codeLength; i++) {
+        code += CODE_CHARS[bytes[i] % CODE_CHARS.length];
+      }
+      if (!this.rooms.has(code)) {
+        return code;
+      }
+    }
+    throw new Error('Unable to allocate unique room code.');
+  }
+
+  private pickAvailableColor(room: ServerRoom): string {
+    const used = new Set<string>();
+    for (const p of room.players.values()) {
+      used.add(p.color);
+    }
+    for (const c of OPERATOR_ACCENT_COLORS) {
+      if (!used.has(c)) return c;
+    }
+    return OPERATOR_ACCENT_COLORS[room.players.size % OPERATOR_ACCENT_COLORS.length];
+  }
+
+  private pickSpawnPoint(room: ServerRoom, excludePlayerId?: string): { x: number; y: number; z: number; yaw: number } {
+    const map = getMapById(room.settings.mapId);
+    const livingOthers: ServerPlayer[] = [];
+    for (const p of room.players.values()) {
+      if (p.id !== excludePlayerId && p.alive) {
+        livingOthers.push(p);
+      }
+    }
+
+    if (livingOthers.length === 0) {
+      const idx = Math.floor(Math.random() * map.spawns.length);
+      const sp = map.spawns[idx];
+      return {
+        x: sp.x,
+        y: Math.max(sp.y, groundHeightAt(map.id, sp.x, sp.z)),
+        z: sp.z,
+        yaw: sp.yaw,
+      };
+    }
+
+    // Score each spawn by minimum distance to any living enemy (pick among safest top 3)
+    const scored = map.spawns.map((sp) => {
+      let minDist = Infinity;
+      for (const enemy of livingOthers) {
+        const d = Math.hypot(enemy.x - sp.x, enemy.z - sp.z);
+        if (d < minDist) minDist = d;
+      }
+      return { sp, minDist };
+    });
+
+    scored.sort((a, b) => b.minDist - a.minDist);
+    const poolSize = Math.min(3, scored.length);
+    const chosen = scored[Math.floor(Math.random() * poolSize)].sp;
+    return {
+      x: chosen.x,
+      y: Math.max(chosen.y, groundHeightAt(map.id, chosen.x, chosen.z)),
+      z: chosen.z,
+      yaw: chosen.yaw,
+    };
+  }
+
+  private createServerPlayer(id: string, name: string, color: string): ServerPlayer {
+    return {
+      id,
+      name,
+      color,
+      ready: false,
+      pingMs: 0,
+      x: 0,
+      y: 0,
+      z: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      yaw: 0,
+      pitch: 0,
+      grounded: true,
+      sprinting: false,
+      aiming: false,
+      zoomLevel: 0,
+      hp: SNIPER_CONFIG.maxHealth,
+      alive: true,
+      respawnAt: 0,
+      spawnProtectedUntil: 0,
+      ammo: SNIPER_CONFIG.magazineSize,
+      lastShotAt: 0,
+      reloadingUntil: 0,
+      reloadStartedAt: 0,
+      kills: 0,
+      deaths: 0,
+      headshots: 0,
+      shotsFired: 0,
+      shotsHit: 0,
+      lastProcessedSeq: 0,
+      lastInputAt: Date.now(),
+    };
+  }
+
+  private serializeRoom(room: ServerRoom): RoomSnapshot {
+    const now = Date.now();
+    const players: LobbyPlayer[] = [];
+    for (const p of room.players.values()) {
+      players.push({
+        id: p.id,
+        name: p.name,
+        isHost: p.id === room.hostId,
+        ready: p.ready,
+        color: p.color,
+        pingMs: p.pingMs,
+      });
+    }
+
+    const countdownSeconds =
+      room.phase === 'countdown' ? Math.max(0, Math.ceil((room.countdownEndsAt - now) / 1000)) : 0;
+    const timeRemainingSeconds =
+      room.phase === 'playing'
+        ? Math.max(0, Math.ceil((room.matchEndsAt - now) / 1000))
+        : room.settings.durationSeconds;
+
+    return {
+      code: room.code,
+      hostId: room.hostId,
+      phase: room.phase,
+      settings: { ...room.settings },
+      players,
+      countdownSeconds,
+      timeRemainingSeconds,
+      createdAt: room.createdAt,
+    };
+  }
+
+  private serializeWorld(room: ServerRoom): WorldSnapshot {
+    const now = Date.now();
+    const players: PlayerNetState[] = [];
+    for (const p of room.players.values()) {
+      const reloading = p.reloadingUntil > now;
+      const reloadProgress = reloading
+        ? Math.max(0, Math.min(1, (now - p.reloadStartedAt) / SNIPER_CONFIG.reloadDurationMs))
+        : 0;
+      players.push({
+        id: p.id,
+        name: p.name,
+        color: p.color,
+        x: Math.round(p.x * 1000) / 1000,
+        y: Math.round(p.y * 1000) / 1000,
+        z: Math.round(p.z * 1000) / 1000,
+        vx: Math.round(p.vx * 100) / 100,
+        vy: Math.round(p.vy * 100) / 100,
+        vz: Math.round(p.vz * 100) / 100,
+        yaw: Math.round(p.yaw * 10000) / 10000,
+        pitch: Math.round(p.pitch * 10000) / 10000,
+        hp: p.hp,
+        alive: p.alive,
+        respawnRemainingMs: p.alive ? 0 : Math.max(0, p.respawnAt - now),
+        spawnProtected: p.alive && p.spawnProtectedUntil > now,
+        aiming: p.aiming,
+        zoomLevel: p.zoomLevel,
+        reloading,
+        reloadProgress,
+        ammo: p.ammo,
+        kills: p.kills,
+        deaths: p.deaths,
+        headshots: p.headshots,
+        shotsFired: p.shotsFired,
+        shotsHit: p.shotsHit,
+        lastProcessedSeq: p.lastProcessedSeq,
+        grounded: p.grounded,
+        sprinting: p.sprinting,
+      });
+    }
+
+    return {
+      serverTime: now,
+      phase: room.phase,
+      timeRemainingSeconds:
+        room.phase === 'playing'
+          ? Math.max(0, Math.ceil((room.matchEndsAt - now) / 1000))
+          : room.settings.durationSeconds,
+      countdownSeconds:
+        room.phase === 'countdown' ? Math.max(0, Math.ceil((room.countdownEndsAt - now) / 1000)) : 0,
+      players,
+    };
+  }
+
+  private broadcastRoomState(room: ServerRoom): void {
+    this.io.to(room.code).emit('room:updated', this.serializeRoom(room));
+  }
+
+  private spawnPlayerForMatch(room: ServerRoom, p: ServerPlayer, now: number): void {
+    const sp = this.pickSpawnPoint(room, p.id);
+    p.x = sp.x;
+    p.y = sp.y;
+    p.z = sp.z;
+    p.vx = 0;
+    p.vy = 0;
+    p.vz = 0;
+    p.yaw = sp.yaw;
+    p.pitch = 0;
+    p.grounded = true;
+    p.sprinting = false;
+    p.aiming = false;
+    p.zoomLevel = 0;
+    p.hp = SNIPER_CONFIG.maxHealth;
+    p.alive = true;
+    p.respawnAt = 0;
+    p.spawnProtectedUntil = now + SNIPER_CONFIG.spawnProtectionMs;
+    p.ammo = SNIPER_CONFIG.magazineSize;
+    p.reloadingUntil = 0;
+    p.reloadStartedAt = 0;
+  }
+
+  private beginMatchCountdown(room: ServerRoom): void {
+    const now = Date.now();
+    room.phase = 'countdown';
+    room.countdownEndsAt = now + 3200;
+    room.lastActivityAt = now;
+
+    // Reset all player match stats and place them at separated spawns
+    const map = getMapById(room.settings.mapId);
+    const shuffledSpawns = [...map.spawns].sort(() => Math.random() - 0.5);
+    let idx = 0;
+    for (const p of room.players.values()) {
+      const sp = shuffledSpawns[idx % shuffledSpawns.length];
+      idx += 1;
+      p.x = sp.x;
+      p.y = Math.max(sp.y, groundHeightAt(map.id, sp.x, sp.z));
+      p.z = sp.z;
+      p.vx = 0;
+      p.vy = 0;
+      p.vz = 0;
+      p.yaw = sp.yaw;
+      p.pitch = 0;
+      p.grounded = true;
+      p.sprinting = false;
+      p.aiming = false;
+      p.zoomLevel = 0;
+      p.hp = SNIPER_CONFIG.maxHealth;
+      p.alive = true;
+      p.respawnAt = 0;
+      p.spawnProtectedUntil = now + 4500;
+      p.ammo = SNIPER_CONFIG.magazineSize;
+      p.lastShotAt = 0;
+      p.reloadingUntil = 0;
+      p.reloadStartedAt = 0;
+      p.kills = 0;
+      p.deaths = 0;
+      p.headshots = 0;
+      p.shotsFired = 0;
+      p.shotsHit = 0;
+      p.lastProcessedSeq = 0;
+    }
+
+    this.broadcastRoomState(room);
+    this.io.to(room.code).emit('game:world', this.serializeWorld(room));
+  }
+
+  private finishMatch(room: ServerRoom): void {
+    if (room.phase === 'ended') return;
+    const now = Date.now();
+    room.phase = 'ended';
+    room.lastActivityAt = now;
+
+    const sorted = Array.from(room.players.values()).sort((a, b) => {
+      if (b.kills !== a.kills) return b.kills - a.kills;
+      if (a.deaths !== b.deaths) return a.deaths - b.deaths;
+      return b.headshots - a.headshots;
+    });
+
+    const topKills = sorted[0]?.kills ?? 0;
+    const isDraw = sorted.length >= 2 && sorted[0].kills === sorted[1].kills && sorted[0].deaths === sorted[1].deaths;
+    const winner = !isDraw && sorted.length > 0 ? sorted[0] : null;
+
+    const standings: PlayerMatchSummary[] = sorted.map((p) => {
+      const accuracy = p.shotsFired > 0 ? Math.round((p.shotsHit / p.shotsFired) * 100) : 0;
+      const kdRatio = p.deaths > 0 ? Math.round((p.kills / p.deaths) * 100) / 100 : p.kills;
+      return {
+        id: p.id,
+        name: p.name,
+        color: p.color,
+        kills: p.kills,
+        deaths: p.deaths,
+        headshots: p.headshots,
+        shotsFired: p.shotsFired,
+        shotsHit: p.shotsHit,
+        accuracy,
+        kdRatio,
+        isWinner: winner ? p.id === winner.id : p.kills === topKills && topKills > 0,
+      };
+    });
+
+    const payload: MatchEndPayload = {
+      roomCode: room.code,
+      mapId: room.settings.mapId,
+      durationPlayedSeconds: Math.max(1, Math.round((now - room.matchStartedAt) / 1000)),
+      winnerId: winner?.id ?? null,
+      winnerName: winner ? winner.name : isDraw ? 'Draw' : 'Match Complete',
+      isDraw,
+      standings,
+    };
+
+    this.broadcastRoomState(room);
+    this.io.to(room.code).emit('game:ended', payload);
+  }
+
+  private leaveCurrentRoom(socket: Socket): void {
+    const code = this.socketToRoom.get(socket.id);
+    if (!code) return;
+    this.socketToRoom.delete(socket.id);
+    socket.leave(code);
+
+    const room = this.rooms.get(code);
+    if (!room) return;
+
+    room.players.delete(socket.id);
+    room.lastActivityAt = Date.now();
+
+    if (room.players.size === 0) {
+      this.rooms.delete(code);
+      return;
+    }
+
+    // Transfer host if host left
+    if (room.hostId === socket.id) {
+      const nextHost = room.players.values().next().value;
+      if (nextHost) {
+        room.hostId = nextHost.id;
+        nextHost.ready = true;
+      }
+    }
+
+    // If match was active and only 1 player remains, end match cleanly
+    if ((room.phase === 'playing' || room.phase === 'countdown') && room.players.size < 2) {
+      this.finishMatch(room);
+      return;
+    }
+
+    this.broadcastRoomState(room);
+  }
+
+  private bindSocketHandlers(): void {
+    this.io.on('connection', (socket: Socket) => {
+      // Lightweight latency ping
+      socket.on('net:ping', (clientTime: unknown, ack?: (serverTime: number) => void) => {
+        if (typeof ack === 'function') {
+          ack(Date.now());
+        }
+        const code = this.socketToRoom.get(socket.id);
+        if (code && typeof clientTime === 'number' && Number.isFinite(clientTime)) {
+          const room = this.rooms.get(code);
+          const player = room?.players.get(socket.id);
+          if (player) {
+            const est = Math.max(0, Math.min(999, Math.round(Date.now() - clientTime)));
+            player.pingMs = est;
+          }
+        }
+      });
+
+      // CREATE ROOM
+      socket.on(
+        'room:create',
+        (
+          payload: { name?: unknown; settings?: Partial<RoomSettings> },
+          ack?: (res: { ok: boolean; room?: RoomSnapshot; playerId?: string; error?: string }) => void,
+        ) => {
+          if (!this.checkRateLimit(socket.id, 12, 10_000)) {
+            ack?.({ ok: false, error: 'Too many requests. Please wait a moment.' });
+            return;
+          }
+
+          const nick = sanitizeNickname(payload?.name);
+          if (!nick.ok) {
+            ack?.({ ok: false, error: nick.error });
+            return;
+          }
+
+          // Leave any prior room cleanly
+          this.leaveCurrentRoom(socket);
+
+          const code = this.generateUniqueRoomCode();
+          const now = Date.now();
+          const settings = this.mergeSettings(DEFAULT_ROOM_SETTINGS, payload?.settings);
+
+          const room: ServerRoom = {
+            code,
+            hostId: socket.id,
+            phase: 'lobby',
+            settings,
+            players: new Map(),
+            createdAt: now,
+            lastActivityAt: now,
+            countdownEndsAt: 0,
+            matchStartedAt: 0,
+            matchEndsAt: 0,
+          };
+
+          const hostPlayer = this.createServerPlayer(socket.id, nick.value, OPERATOR_ACCENT_COLORS[0]);
+          hostPlayer.ready = true;
+          room.players.set(socket.id, hostPlayer);
+
+          this.rooms.set(code, room);
+          this.socketToRoom.set(socket.id, code);
+          socket.join(code);
+
+          const snapshot = this.serializeRoom(room);
+          ack?.({ ok: true, room: snapshot, playerId: socket.id });
+        },
+      );
+
+      // JOIN ROOM
+      socket.on(
+        'room:join',
+        (
+          payload: { code?: unknown; name?: unknown },
+          ack?: (res: { ok: boolean; room?: RoomSnapshot; playerId?: string; error?: string }) => void,
+        ) => {
+          if (!this.checkRateLimit(socket.id, 15, 10_000)) {
+            ack?.({ ok: false, error: 'Too many join attempts. Please wait a moment.' });
+            return;
+          }
+
+          const code = sanitizeRoomCode(payload?.code);
+          if (!code) {
+            ack?.({ ok: false, error: 'Invalid room code. Enter a 6-character room code.' });
+            return;
+          }
+
+          const nick = sanitizeNickname(payload?.name);
+          if (!nick.ok) {
+            ack?.({ ok: false, error: nick.error });
+            return;
+          }
+
+          const room = this.rooms.get(code);
+          if (!room) {
+            ack?.({ ok: false, error: `Room "${code}" does not exist or has expired.` });
+            return;
+          }
+
+          // Prevent duplicate player identity in the same room
+          if (room.players.has(socket.id)) {
+            ack?.({ ok: true, room: this.serializeRoom(room), playerId: socket.id });
+            return;
+          }
+
+          if (room.players.size >= ROOM_LIMITS.maxPlayers) {
+            ack?.({ ok: false, error: `Room "${code}" is full (${ROOM_LIMITS.maxPlayers}/${ROOM_LIMITS.maxPlayers}).` });
+            return;
+          }
+
+          if ((room.phase === 'playing' || room.phase === 'countdown') && !room.settings.allowMidMatchJoin) {
+            ack?.({ ok: false, error: 'This match is already in progress and mid-match join is disabled.' });
+            return;
+          }
+
+          // Prevent duplicate nicknames inside the same room
+          const lowerTarget = nick.value.toLowerCase();
+          for (const existing of room.players.values()) {
+            if (existing.name.toLowerCase() === lowerTarget) {
+              ack?.({ ok: false, error: `The callsign "${nick.value}" is already taken in this room.` });
+              return;
+            }
+          }
+
+          // Leave any prior room cleanly
+          this.leaveCurrentRoom(socket);
+
+          const color = this.pickAvailableColor(room);
+          const player = this.createServerPlayer(socket.id, nick.value, color);
+          if (room.phase === 'playing') {
+            this.spawnPlayerForMatch(room, player, Date.now());
+            player.ready = true;
+          }
+
+          room.players.set(socket.id, player);
+          room.lastActivityAt = Date.now();
+          this.socketToRoom.set(socket.id, code);
+          socket.join(code);
+
+          const snapshot = this.serializeRoom(room);
+          ack?.({ ok: true, room: snapshot, playerId: socket.id });
+          this.broadcastRoomState(room);
+
+          if (room.phase === 'playing' || room.phase === 'countdown') {
+            socket.emit('game:world', this.serializeWorld(room));
+          }
+        },
+      );
+
+      // LEAVE ROOM
+      socket.on('room:leave', () => {
+        this.leaveCurrentRoom(socket);
+      });
+
+      // TOGGLE READY
+      socket.on('room:ready', (payload: { ready?: unknown }) => {
+        if (!this.checkRateLimit(socket.id, 20, 5_000)) return;
+        const code = this.socketToRoom.get(socket.id);
+        if (!code) return;
+        const room = this.rooms.get(code);
+        if (!room || room.phase !== 'lobby') return;
+        const player = room.players.get(socket.id);
+        if (!player) return;
+
+        player.ready = typeof payload?.ready === 'boolean' ? payload.ready : !player.ready;
+        room.lastActivityAt = Date.now();
+        this.broadcastRoomState(room);
+      });
+
+      // UPDATE MATCH SETTINGS (HOST ONLY)
+      socket.on(
+        'room:settings',
+        (
+          payload: Partial<RoomSettings>,
+          ack?: (res: { ok: boolean; error?: string }) => void,
+        ) => {
+          if (!this.checkRateLimit(socket.id, 25, 5_000)) {
+            ack?.({ ok: false, error: 'Rate limit exceeded.' });
+            return;
+          }
+          const code = this.socketToRoom.get(socket.id);
+          if (!code) return;
+          const room = this.rooms.get(code);
+          if (!room) return;
+          if (room.hostId !== socket.id) {
+            ack?.({ ok: false, error: 'Only the room host can modify match settings.' });
+            return;
+          }
+          if (room.phase !== 'lobby') {
+            ack?.({ ok: false, error: 'Settings can only be changed in the lobby.' });
+            return;
+          }
+
+          room.settings = this.mergeSettings(room.settings, payload);
+          room.lastActivityAt = Date.now();
+          this.broadcastRoomState(room);
+          ack?.({ ok: true });
+        },
+      );
+
+      // KICK PLAYER (HOST ONLY)
+      socket.on(
+        'room:kick',
+        (
+          payload: { targetId?: unknown },
+          ack?: (res: { ok: boolean; error?: string }) => void,
+        ) => {
+          const code = this.socketToRoom.get(socket.id);
+          if (!code) return;
+          const room = this.rooms.get(code);
+          if (!room || room.hostId !== socket.id) {
+            ack?.({ ok: false, error: 'Only the host can remove players.' });
+            return;
+          }
+          const targetId = typeof payload?.targetId === 'string' ? payload.targetId : '';
+          if (!targetId || targetId === socket.id || !room.players.has(targetId)) {
+            ack?.({ ok: false, error: 'Player not found in room.' });
+            return;
+          }
+
+          room.players.delete(targetId);
+          this.socketToRoom.delete(targetId);
+          const targetSocket = this.io.sockets.sockets.get(targetId);
+          if (targetSocket) {
+            targetSocket.leave(code);
+            targetSocket.emit('room:kicked', { reason: 'You were removed from the room by the host.' });
+          }
+
+          room.lastActivityAt = Date.now();
+          this.broadcastRoomState(room);
+          ack?.({ ok: true });
+        },
+      );
+
+      // START MATCH (HOST ONLY)
+      socket.on(
+        'room:start',
+        (ack?: (res: { ok: boolean; error?: string }) => void) => {
+          const code = this.socketToRoom.get(socket.id);
+          if (!code) {
+            ack?.({ ok: false, error: 'You are not in a room.' });
+            return;
+          }
+          const room = this.rooms.get(code);
+          if (!room) {
+            ack?.({ ok: false, error: 'Room not found.' });
+            return;
+          }
+          if (room.hostId !== socket.id) {
+            ack?.({ ok: false, error: 'Only the room host can start the match.' });
+            return;
+          }
+          if (room.phase !== 'lobby' && room.phase !== 'ended') {
+            ack?.({ ok: false, error: 'Match is already running.' });
+            return;
+          }
+          if (room.players.size < ROOM_LIMITS.minPlayers) {
+            ack?.({
+              ok: false,
+              error: `At least ${ROOM_LIMITS.minPlayers} players are required to start a match.`,
+            });
+            return;
+          }
+
+          // Verify all non-host players are ready when starting from lobby
+          if (room.phase === 'lobby') {
+            const unready = Array.from(room.players.values()).filter(
+              (p) => p.id !== room.hostId && !p.ready,
+            );
+            if (unready.length > 0) {
+              ack?.({
+                ok: false,
+                error: `Waiting for ${unready.map((p) => p.name).join(', ')} to ready up.`,
+              });
+              return;
+            }
+          }
+
+          this.beginMatchCountdown(room);
+          ack?.({ ok: true });
+        },
+      );
+
+      // RETURN TO LOBBY AFTER MATCH END (HOST ONLY)
+      socket.on('room:returnLobby', (ack?: (res: { ok: boolean; error?: string }) => void) => {
+        const code = this.socketToRoom.get(socket.id);
+        if (!code) return;
+        const room = this.rooms.get(code);
+        if (!room || room.hostId !== socket.id) {
+          ack?.({ ok: false, error: 'Only the host can return the room to lobby.' });
+          return;
+        }
+        room.phase = 'lobby';
+        for (const p of room.players.values()) {
+          p.ready = p.id === room.hostId;
+        }
+        room.lastActivityAt = Date.now();
+        this.broadcastRoomState(room);
+        ack?.({ ok: true });
+      });
+
+      // PLAYER MOVEMENT INPUT (Authoritative Server Step)
+      socket.on('player:input', (input: Partial<PlayerInputState>) => {
+        const code = this.socketToRoom.get(socket.id);
+        if (!code) return;
+        const room = this.rooms.get(code);
+        if (!room || (room.phase !== 'playing' && room.phase !== 'countdown')) return;
+        const player = room.players.get(socket.id);
+        if (!player || !player.alive) return;
+
+        const now = Date.now();
+        // Throttle abusive input floods (> 90 packets/sec)
+        const elapsedSec = Math.min(0.05, Math.max(0.008, (now - player.lastInputAt) / 1000));
+        player.lastInputAt = now;
+
+        const seq = typeof input?.seq === 'number' && Number.isFinite(input.seq) ? Math.floor(input.seq) : player.lastProcessedSeq;
+        if (seq < player.lastProcessedSeq) return;
+        player.lastProcessedSeq = seq;
+
+        const yaw = clampFinite(input?.yaw, -Math.PI * 1000, Math.PI * 1000, player.yaw);
+        const pitch = clampFinite(input?.pitch, -1.42, 1.42, player.pitch);
+        player.yaw = yaw;
+        player.pitch = pitch;
+
+        const aiming = Boolean(input?.aiming);
+        const zoomRaw = clampFinite(input?.zoomLevel, 0, 3, 0);
+        player.aiming = aiming;
+        player.zoomLevel = (aiming ? Math.max(1, Math.round(zoomRaw)) : 0) as ZoomLevel;
+
+        // Freeze horizontal movement during initial 3-2-1 countdown, allow looking around
+        if (room.phase === 'countdown') {
+          player.vx = 0;
+          player.vz = 0;
+          player.sprinting = false;
+          return;
+        }
+
+        const forward = clampFinite(input?.forward, -1, 1, 0);
+        const right = clampFinite(input?.right, -1, 1, 0);
+        const sprint = Boolean(input?.sprint) && !aiming && forward > 0.25;
+        const jump = Boolean(input?.jump);
+        const dt = Math.min(clampFinite(input?.dt, 0.005, 0.05, elapsedSec), 0.05);
+
+        player.sprinting = sprint;
+
+        const map = getMapById(room.settings.mapId);
+        stepPlayerPhysics(
+          player,
+          { forward, right, jump, sprint, aiming, yaw },
+          map,
+          dt,
+        );
+      });
+
+      // PLAYER RELOAD REQUEST (Authoritative)
+      socket.on('player:reload', () => {
+        const code = this.socketToRoom.get(socket.id);
+        if (!code) return;
+        const room = this.rooms.get(code);
+        if (!room || room.phase !== 'playing') return;
+        const player = room.players.get(socket.id);
+        if (!player || !player.alive) return;
+
+        const now = Date.now();
+        if (player.reloadingUntil > now) return;
+        if (player.ammo >= SNIPER_CONFIG.magazineSize) return;
+
+        player.reloadStartedAt = now;
+        player.reloadingUntil = now + SNIPER_CONFIG.reloadDurationMs;
+        player.aiming = false;
+        player.zoomLevel = 0;
+      });
+
+      // PLAYER SHOOT REQUEST (100% Server-Authoritative Hitscan + Damage Validation)
+      socket.on('player:shoot', (payload: { dir?: Partial<Vec3> }) => {
+        const code = this.socketToRoom.get(socket.id);
+        if (!code) return;
+        const room = this.rooms.get(code);
+        if (!room || room.phase !== 'playing') return;
+        const shooter = room.players.get(socket.id);
+        if (!shooter || !shooter.alive) return;
+
+        const now = Date.now();
+        // Complete reload if finished
+        if (shooter.reloadingUntil > 0 && now >= shooter.reloadingUntil) {
+          shooter.ammo = SNIPER_CONFIG.magazineSize;
+          shooter.reloadingUntil = 0;
+        }
+
+        // Enforce authoritative reload lock, ammo count, and sniper bolt-cycle fire rate
+        if (shooter.reloadingUntil > now) return;
+        if (shooter.ammo <= 0) return;
+        if (now - shooter.lastShotAt < SNIPER_CONFIG.fireCooldownMs - 80) return;
+
+        // Validate direction vector strictly
+        const dx = payload?.dir?.x;
+        const dy = payload?.dir?.y;
+        const dz = payload?.dir?.z;
+        if (
+          typeof dx !== 'number' ||
+          typeof dy !== 'number' ||
+          typeof dz !== 'number' ||
+          !Number.isFinite(dx) ||
+          !Number.isFinite(dy) ||
+          !Number.isFinite(dz)
+        ) {
+          return;
+        }
+        const len = Math.hypot(dx, dy, dz);
+        if (len < 0.001) return;
+        const dir: Vec3 = { x: dx / len, y: dy / len, z: dz / len };
+
+        // Consume round & update cooldown
+        shooter.ammo -= 1;
+        shooter.lastShotAt = now;
+        shooter.shotsFired += 1;
+        room.lastActivityAt = now;
+
+        // Auto-start reload if magazine emptied
+        if (shooter.ammo === 0) {
+          shooter.reloadStartedAt = now + 350;
+          shooter.reloadingUntil = now + 350 + SNIPER_CONFIG.reloadDurationMs;
+        }
+
+        // Authoritative shot origin at shooter's eye height (cannot shoot through walls)
+        const origin: Vec3 = {
+          x: shooter.x,
+          y: shooter.y + SNIPER_CONFIG.eyeHeight,
+          z: shooter.z,
+        };
+
+        const map = getMapById(room.settings.mapId);
+        const worldHit = raycastWorld(map, origin, dir, SNIPER_CONFIG.maxRange);
+        const maxPlayerDist = worldHit ? worldHit.distance : SNIPER_CONFIG.maxRange;
+
+        const targets = Array.from(room.players.values()).map((p) => ({
+          id: p.id,
+          x: p.x,
+          y: p.y,
+          z: p.z,
+          alive: p.alive,
+          spawnProtected: p.spawnProtectedUntil > now,
+        }));
+
+        const playerHit = raycastPlayers(origin, dir, maxPlayerDist, shooter.id, targets);
+
+        let endPoint: Vec3 = worldHit
+          ? worldHit.point
+          : {
+              x: origin.x + dir.x * SNIPER_CONFIG.maxRange,
+              y: origin.y + dir.y * SNIPER_CONFIG.maxRange,
+              z: origin.z + dir.z * SNIPER_CONFIG.maxRange,
+            };
+        let hitType: ShotBroadcast['hitType'] = worldHit ? 'world' : 'none';
+        let hitTargetId: string | undefined;
+
+        if (playerHit) {
+          const victim = room.players.get(playerHit.targetId);
+          if (victim && victim.alive) {
+            endPoint = playerHit.point;
+            hitTargetId = victim.id;
+
+            // Check spawn protection
+            if (victim.spawnProtectedUntil <= now) {
+              const isHeadshot = playerHit.hitPart === 'head';
+              hitType = isHeadshot ? 'head' : 'body';
+              const damage = isHeadshot ? room.settings.headshotDamage : room.settings.bodyDamage;
+
+              shooter.shotsHit += 1;
+              victim.hp = Math.max(0, victim.hp - damage);
+              const eliminated = victim.hp <= 0;
+              const distanceMeters = Math.max(1, Math.round(playerHit.distance));
+
+              // Notify shooter (hit marker + sound)
+              const hitConfirm: HitConfirmEvent = {
+                targetId: victim.id,
+                targetName: victim.name,
+                damage,
+                headshot: isHeadshot,
+                eliminated,
+                distanceMeters,
+              };
+              socket.emit('game:hit', hitConfirm);
+
+              // Notify victim (directional damage indicator)
+              const dmgEvent: DamageEvent = {
+                attackerId: shooter.id,
+                attackerName: shooter.name,
+                attackerPos: { x: shooter.x, y: shooter.y, z: shooter.z },
+                damage,
+                headshot: isHeadshot,
+                hpRemaining: victim.hp,
+              };
+              this.io.to(victim.id).emit('game:damaged', dmgEvent);
+
+              if (eliminated) {
+                victim.alive = false;
+                victim.deaths += 1;
+                victim.aiming = false;
+                victim.zoomLevel = 0;
+                victim.reloadingUntil = 0;
+                victim.respawnAt = now + room.settings.respawnDelaySeconds * 1000;
+
+                shooter.kills += 1;
+                if (isHeadshot) shooter.headshots += 1;
+
+                const killEntry: KillFeedEntry = {
+                  id: `${now}_${shooter.id.slice(0, 4)}_${victim.id.slice(0, 4)}`,
+                  killerId: shooter.id,
+                  killerName: shooter.name,
+                  victimId: victim.id,
+                  victimName: victim.name,
+                  headshot: isHeadshot,
+                  distanceMeters,
+                  timestamp: now,
+                };
+                this.io.to(room.code).emit('game:kill', killEntry);
+
+                // Check score limit victory
+                if (room.settings.scoreLimit > 0 && shooter.kills >= room.settings.scoreLimit) {
+                  this.finishMatch(room);
+                }
+              }
+            }
+          }
+        }
+
+        // Broadcast shot tracer & muzzle flash to everyone in room
+        const shotBroadcast: ShotBroadcast = {
+          shotId: `${now}_${Math.random().toString(36).slice(2, 7)}`,
+          shooterId: shooter.id,
+          shooterName: shooter.name,
+          origin,
+          endPoint,
+          hitType,
+          targetId: hitTargetId,
+        };
+        this.io.to(room.code).emit('game:shot', shotBroadcast);
+      });
+
+      // DISCONNECT
+      socket.on('disconnect', () => {
+        this.actionRates.delete(socket.id);
+        this.leaveCurrentRoom(socket);
+      });
+    });
+  }
+
+  private mergeSettings(base: RoomSettings, patch?: Partial<RoomSettings>): RoomSettings {
+    if (!patch || typeof patch !== 'object') return { ...base };
+    const next: RoomSettings = { ...base };
+    if (patch.mapId && ALLOWED_MAPS.has(patch.mapId)) {
+      next.mapId = patch.mapId;
+    }
+    if (patch.durationSeconds !== undefined) {
+      next.durationSeconds = Math.round(clampFinite(patch.durationSeconds, 60, 900, base.durationSeconds));
+    }
+    if (patch.bodyDamage !== undefined) {
+      next.bodyDamage = Math.round(clampFinite(patch.bodyDamage, 25, 100, base.bodyDamage));
+    }
+    if (patch.headshotDamage !== undefined) {
+      next.headshotDamage = Math.round(clampFinite(patch.headshotDamage, 50, 200, base.headshotDamage));
+    }
+    if (patch.respawnDelaySeconds !== undefined) {
+      next.respawnDelaySeconds = Math.round(clampFinite(patch.respawnDelaySeconds, 1, 8, base.respawnDelaySeconds));
+    }
+    if (typeof patch.allowMidMatchJoin === 'boolean') {
+      next.allowMidMatchJoin = patch.allowMidMatchJoin;
+    }
+    if (patch.scoreLimit !== undefined) {
+      next.scoreLimit = Math.round(clampFinite(patch.scoreLimit, 0, 50, base.scoreLimit));
+    }
+    return next;
+  }
+
+  private startLoops(): void {
+    // 20 Hz authoritative game tick & snapshot broadcast
+    this.tickTimer = setInterval(() => {
+      const now = Date.now();
+      for (const room of this.rooms.values()) {
+        if (room.phase === 'countdown') {
+          if (now >= room.countdownEndsAt) {
+            room.phase = 'playing';
+            room.matchStartedAt = now;
+            room.matchEndsAt = now + room.settings.durationSeconds * 1000;
+            this.broadcastRoomState(room);
+          }
+          this.io.to(room.code).emit('game:world', this.serializeWorld(room));
+          continue;
+        }
+
+        if (room.phase === 'playing') {
+          // Process reloads & respawns
+          for (const p of room.players.values()) {
+            if (!p.alive && p.respawnAt > 0 && now >= p.respawnAt) {
+              this.spawnPlayerForMatch(room, p, now);
+            }
+            if (p.alive && p.reloadingUntil > 0 && now >= p.reloadingUntil) {
+              p.ammo = SNIPER_CONFIG.magazineSize;
+              p.reloadingUntil = 0;
+              p.reloadStartedAt = 0;
+            }
+          }
+
+          // Check match timer expiry
+          if (now >= room.matchEndsAt) {
+            this.finishMatch(room);
+            continue;
+          }
+
+          this.io.to(room.code).emit('game:world', this.serializeWorld(room));
+        }
+      }
+    }, 50);
+
+    // Periodic expired/inactive room sweep (every 30s)
+    this.cleanupTimer = setInterval(() => {
+      const now = Date.now();
+      const maxIdleMs = 45 * 60 * 1000;
+      for (const [code, room] of this.rooms.entries()) {
+        if (room.players.size === 0 || now - room.lastActivityAt > maxIdleMs) {
+          this.rooms.delete(code);
+        }
+      }
+    }, 30_000);
+  }
+}

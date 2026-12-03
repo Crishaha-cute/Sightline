@@ -1,0 +1,6 @@
+{
+  "name": "SIGHTLINE — Multiplayer 3D Sniper Arena",
+  "description": "A real-time multiplayer 3D third-person sniper-only shooting game with private rooms, tactical arenas, and server-authoritative ballistics. Developed by Cris Manzano.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
