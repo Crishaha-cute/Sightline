@@ -228,6 +228,7 @@ export default function App() {
 
   const hitTimeoutRef = useRef<number | null>(null);
   const noticeTimeoutRef = useRef<number | null>(null);
+  const killFeedTimersRef = useRef<Set<number>>(new Set());
 
   const triggerHitUi = useCallback((hit: HitConfirmEvent) => {
     const key = Date.now() + Math.random();
@@ -379,7 +380,17 @@ export default function App() {
         }
       },
       onKillFeed: (entry) => {
-        setKillFeed((prev) => [entry, ...prev].slice(0, 6));
+        const localEntry: KillFeedEntry = {
+          ...entry,
+          id: `${entry.id}_${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: Date.now(),
+        };
+        setKillFeed((prev) => [localEntry, ...prev].slice(0, 6));
+        const timerId = window.setTimeout(() => {
+          killFeedTimersRef.current.delete(timerId);
+          setKillFeed((prev) => prev.filter((k) => k.id !== localEntry.id));
+        }, 4000);
+        killFeedTimersRef.current.add(timerId);
       },
       onMatchEnded: (payload) => {
         setMatchResult(payload);
@@ -402,21 +413,16 @@ export default function App() {
       window.clearTimeout(readyTimer);
       if (hitTimeoutRef.current) window.clearTimeout(hitTimeoutRef.current);
       if (noticeTimeoutRef.current) window.clearTimeout(noticeTimeoutRef.current);
+      for (const tid of killFeedTimersRef.current) {
+        window.clearTimeout(tid);
+      }
+      killFeedTimersRef.current.clear();
       mp.dispose();
       engine.dispose();
       mpRef.current = null;
       engineRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Automatically expire kill feed entries after 4 seconds
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      const cutoff = Date.now() - 4000;
-      setKillFeed((prev) => (prev.length === 0 ? prev : prev.filter((k) => k.timestamp > cutoff)));
-    }, 500);
-    return () => window.clearInterval(id);
   }, []);
 
   // Track mobile orientation & suspend 3D rendering while held in portrait
