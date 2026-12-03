@@ -1332,8 +1332,7 @@ export class SniperGameEngine {
       this.localRig.dispose();
     }
     this.localRig = createOperatorRig(this.localName, this.localColor, this.materials);
-    // Hide own nameplate & HP bar
-    this.localRig.nameSprite.visible = false;
+    // Hide own HP bar
     this.localRig.hpBarGroup.visible = false;
     this.scene.add(this.localRig.root);
   }
@@ -2222,8 +2221,7 @@ export class SniperGameEngine {
       }
       rv.rig.shieldRing.visible = rv.state.spawnProtected;
 
-      // Keep floating nameplate & health bar snug above crouched/leaned head
-      rv.rig.nameSprite.position.set(rl * 0.36, 2.24 - rc * 0.48, 0);
+      // Keep floating health bar snug above crouched/leaned head
       rv.rig.hpBarGroup.position.set(rl * 0.36, 1.98 - rc * 0.48, 0);
 
       // Update floating health bar

@@ -15,7 +15,6 @@ export interface OperatorRig {
   muzzleAnchor: THREE.Object3D;
   scopeGlint: THREE.Sprite;
   shieldRing: THREE.Mesh;
-  nameSprite: THREE.Sprite;
   hpBarFill: THREE.Mesh;
   hpBarGroup: THREE.Group;
   dispose: () => void;
@@ -69,37 +68,6 @@ let sharedGlintTex: THREE.CanvasTexture | null = null;
 function getGlintTexture(): THREE.CanvasTexture {
   if (!sharedGlintTex) sharedGlintTex = createGlintTexture();
   return sharedGlintTex;
-}
-
-function createNameplateSprite(name: string, accentColor: string): THREE.Sprite {
-  const canvas = document.createElement('canvas');
-  canvas.width = 320;
-  canvas.height = 72;
-  const ctx = canvas.getContext('2d')!;
-
-  ctx.clearRect(0, 0, 320, 72);
-  ctx.fillStyle = 'rgba(10, 13, 18, 0.78)';
-  ctx.beginPath();
-  ctx.roundRect(12, 12, 296, 48, 8);
-  ctx.fill();
-
-  ctx.strokeStyle = accentColor;
-  ctx.lineWidth = 2.5;
-  ctx.stroke();
-
-  ctx.font = '700 26px "Chakra Petch", sans-serif';
-  ctx.fillStyle = '#F8FAFC';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(name.slice(0, 16), 160, 37);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
-  const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(1.9, 0.43, 1);
-  sprite.renderOrder = 20;
-  return sprite;
 }
 
 interface SharedOperatorGeos {
@@ -189,7 +157,7 @@ function getOperatorGeos(): SharedOperatorGeos {
  * Grounded at bottom-center pivot (y = 0 at boot soles).
  */
 export function createOperatorRig(
-  name: string,
+  _name: string,
   accentColor: string,
   mats: MaterialLibrary,
 ): OperatorRig {
@@ -487,11 +455,7 @@ export function createOperatorRig(
   shieldRing.visible = false;
   root.add(shieldRing);
 
-  // Floating Nameplate & Mini Health Bar for remote opponents
-  const nameSprite = createNameplateSprite(name, accentColor);
-  nameSprite.position.set(0, 2.24, 0);
-  root.add(nameSprite);
-
+  // Mini Health Bar for remote opponents (line-of-sight only; no floating enemy nameplates)
   const hpBarGroup = new THREE.Group();
   hpBarGroup.position.set(0, 1.98, 0);
   const hpBgMat = trackMat(new THREE.MeshBasicMaterial({ color: 0x0f172a, side: THREE.DoubleSide }));
@@ -514,13 +478,10 @@ export function createOperatorRig(
     muzzleAnchor,
     scopeGlint,
     shieldRing,
-    nameSprite,
     hpBarFill,
     hpBarGroup,
     dispose: () => {
       for (const m of localMats) m.dispose();
-      (nameSprite.material as THREE.SpriteMaterial).map?.dispose();
-      nameSprite.material.dispose();
     },
   };
 }
