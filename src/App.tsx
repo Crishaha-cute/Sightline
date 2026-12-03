@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Smartphone } from 'lucide-react';
+import { RotateCw } from 'lucide-react';
 import { GameHud } from './components/GameHud.tsx';
 import { LobbyScreen } from './components/LobbyScreen.tsx';
 import { MainMenu } from './components/MainMenu.tsx';
@@ -61,45 +61,57 @@ const INITIAL_HUD: HudTelemetry = {
 };
 
 function detectMobileDevice(): boolean {
-  if (typeof window === 'undefined') return false;
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const nav = navigator as Navigator & { userAgentData?: { mobile?: boolean } };
   const ua = navigator.userAgent || '';
-  const uaDataMobile = (navigator as Navigator & { userAgentData?: { mobile?: boolean } }).userAgentData?.mobile;
-  const isMobileUa =
-    Boolean(uaDataMobile) ||
-    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile|Tablet/i.test(ua) ||
-    (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1 && window.matchMedia?.('(pointer: coarse)').matches);
-  const hasCoarsePrimary = window.matchMedia?.('(pointer: coarse)').matches ?? false;
-  const hasFinePointer = window.matchMedia?.('(pointer: fine)').matches ?? false;
-  const isSmallViewport = Math.min(window.innerWidth, window.innerHeight) <= 920;
-  return Boolean(isMobileUa || (hasCoarsePrimary && !hasFinePointer && isSmallViewport));
+  if (
+    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile|Tablet|Silk|Kindle/i.test(ua) ||
+    nav.userAgentData?.mobile === true ||
+    (/Macintosh/i.test(ua) && typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1)
+  ) {
+    return true;
+  }
+  // Never falsely trigger on desktop OSes (including touchscreen Windows/Mac/Chromebook laptops)
+  if (/Windows NT|Win64|Win32|WOW64|Macintosh|Mac OS X|X11|Linux x86_64|CrOS/i.test(ua)) {
+    return false;
+  }
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  const noHover = window.matchMedia?.('(hover: none)').matches ?? false;
+  const hasTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+  return coarse && noHover && hasTouch;
 }
 
 function detectPortraitOrientation(): boolean {
   if (typeof window === 'undefined') return false;
-  const mediaPortrait = window.matchMedia?.('(orientation: portrait)').matches ?? false;
-  const dimPortrait = window.innerHeight > window.innerWidth;
-  return dimPortrait || (mediaPortrait && window.innerHeight >= window.innerWidth);
+  return window.innerHeight > window.innerWidth;
 }
 
 async function requestMobileLandscape(): Promise<boolean> {
-  if (typeof window === 'undefined' || !detectMobileDevice()) return false;
+  if (typeof window === 'undefined') return false;
   try {
-    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-      await document.documentElement.requestFullscreen();
+    const docEl = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void>;
+    };
+    if (!document.fullscreenElement) {
+      if (docEl.requestFullscreen) {
+        await docEl.requestFullscreen().catch(() => {});
+      } else if (docEl.webkitRequestFullscreen) {
+        await docEl.webkitRequestFullscreen().catch(() => {});
+      }
     }
   } catch {
     // Fullscreen may not be supported (e.g., iOS Safari)
   }
   try {
-    const orientation = screen.orientation as ScreenOrientation & {
-      lock?: (orientation: string) => Promise<void>;
-    };
+    const orientation = window.screen?.orientation as
+      | (ScreenOrientation & { lock?: (orientation: string) => Promise<void> })
+      | undefined;
     if (orientation && typeof orientation.lock === 'function') {
       await orientation.lock('landscape');
       return true;
     }
   } catch {
-    // Fallback handled by the mandatory portrait rotate screen
+    // Fallback handled by the mandatory portrait rotate overlay
   }
   return false;
 }
@@ -368,7 +380,8 @@ export default function App() {
 
   // Track mobile orientation & suspend 3D rendering while mobile device is upright in portrait
   useEffect(() => {
-    let settleTimer: number | null = null;
+    let settleTimer1: number | null = null;
+    let settleTimer2: number | null = null;
     const syncOrientation = () => {
       const mobileNow = detectMobileDevice();
       const portraitNow = detectPortraitOrientation();
@@ -380,12 +393,17 @@ export default function App() {
     };
     const handleOrientationEvent = () => {
       syncOrientation();
-      // iOS Safari & some Android browsers update innerWidth/innerHeight ~120ms after orientationchange
-      if (settleTimer) window.clearTimeout(settleTimer);
-      settleTimer = window.setTimeout(() => {
+      if (settleTimer1) window.clearTimeout(settleTimer1);
+      if (settleTimer2) window.clearTimeout(settleTimer2);
+      // Match Dungeon Zero's 120ms & 300ms settle checks for iOS Safari / Android browsers
+      settleTimer1 = window.setTimeout(() => {
         syncOrientation();
         window.dispatchEvent(new Event('resize'));
-      }, 150);
+      }, 120);
+      settleTimer2 = window.setTimeout(() => {
+        syncOrientation();
+        window.dispatchEvent(new Event('resize'));
+      }, 300);
     };
 
     window.addEventListener('resize', syncOrientation);
@@ -393,7 +411,8 @@ export default function App() {
     window.screen?.orientation?.addEventListener?.('change', handleOrientationEvent);
     window.visualViewport?.addEventListener('resize', syncOrientation);
     return () => {
-      if (settleTimer) window.clearTimeout(settleTimer);
+      if (settleTimer1) window.clearTimeout(settleTimer1);
+      if (settleTimer2) window.clearTimeout(settleTimer2);
       window.removeEventListener('resize', syncOrientation);
       window.removeEventListener('orientationchange', handleOrientationEvent);
       window.screen?.orientation?.removeEventListener?.('change', handleOrientationEvent);
@@ -754,43 +773,75 @@ export default function App() {
 
       {howToPlayOpen && <HowToPlayModal onClose={() => setHowToPlayOpen(false)} />}
 
-      {/* Mandatory Mobile Rotate-to-Landscape Gate */}
+      {/* Mandatory Mobile Rotate-to-Landscape Overlay (Dungeon Zero style) */}
       {isMobileDevice && isPortrait && (
         <div
-          onClick={() => void handleRequestRotate()}
-          className="fixed inset-0 z-[70] flex items-center justify-center p-6 bg-[#070A10] text-center select-none"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Rotate device to landscape"
+          className="fixed inset-0 z-[70] flex flex-col items-center justify-center bg-[#07090F]/96 px-8 text-center select-none touch-game-surface"
         >
-          <div className="w-full max-w-xs rounded-xl bg-[#0D121B] border border-white/12 p-6 shadow-2xl space-y-5">
-            <div className="mx-auto w-16 h-16 rounded-2xl bg-[#E5A024]/15 border border-[#E5A024]/45 flex items-center justify-center">
-              <Smartphone className="w-8 h-8 text-[#E5A024] animate-rotate-phone" />
-            </div>
-            <div className="space-y-1.5">
-              <div className="font-mono-tabular text-[11px] tracking-[0.2em] uppercase text-[#E5A024]">
-                Landscape Required
-              </div>
-              <h2 className="font-display text-xl font-bold tracking-wide text-white">
-                Rotate Your Phone
-              </h2>
-              <p className="text-xs text-slate-400 leading-relaxed">
-                Turn your device sideways to play SIGHTLINE with full widescreen sniper optics and smooth two-thumb controls.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                void handleRequestRotate();
-              }}
-              className="w-full h-11 rounded-lg bg-[#E5A024] hover:bg-[#F2AF32] active:scale-[0.98] text-slate-950 font-display font-bold text-xs tracking-wider cursor-pointer transition-transform"
+          <div className="mb-7 flex items-center justify-center">
+            <svg
+              width="88"
+              height="88"
+              viewBox="0 0 88 88"
+              fill="none"
+              xmlns="http://www.w3.org/2000/svg"
+              className="animate-rotate-hint"
+              aria-hidden="true"
             >
-              Rotate &amp; Lock Landscape
-            </button>
-            {rotateHint && (
-              <p className="text-[11px] text-amber-300/90 leading-snug">
-                {rotateHint}
-              </p>
-            )}
+              <rect
+                x="24"
+                y="10"
+                width="40"
+                height="68"
+                rx="7"
+                stroke="#E5A024"
+                strokeWidth="2.5"
+                fill="#0D1322"
+              />
+              <line
+                x1="37"
+                y1="17"
+                x2="51"
+                y2="17"
+                stroke="#64748B"
+                strokeWidth="2"
+                strokeLinecap="round"
+              />
+              <circle cx="44" cy="69" r="2.8" fill="#E5A024" />
+              <path
+                d="M36 39 L44 31 L52 39 M44 31 L44 52"
+                stroke="#E2E8F0"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
           </div>
+          <div className="text-xs font-mono-tabular tracking-widest text-[#E5A024] uppercase mb-2">
+            Landscape Required
+          </div>
+          <h2 className="font-display text-2xl font-bold tracking-wide text-slate-100">
+            Rotate Your Device
+          </h2>
+          <p className="mt-2.5 max-w-xs text-sm text-slate-400 leading-relaxed">
+            SIGHTLINE is designed for horizontal gameplay. Turn your screen sideways for full touch controls.
+          </p>
+          <button
+            type="button"
+            onClick={() => void handleRequestRotate()}
+            className="mt-7 inline-flex items-center gap-2 px-5 py-3 rounded-lg bg-[#E5A024] hover:bg-[#F2AF32] active:bg-[#D4911C] text-slate-950 font-display font-bold text-xs tracking-wider cursor-pointer"
+          >
+            <RotateCw className="w-4 h-4" />
+            <span>Lock Landscape</span>
+          </button>
+          {rotateHint && (
+            <p className="mt-3 max-w-xs text-[11px] text-amber-300/90 leading-snug">
+              {rotateHint}
+            </p>
+          )}
         </div>
       )}
     </div>

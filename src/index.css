@@ -52,11 +52,18 @@ body,
   background: rgba(229, 160, 36, 0.5);
 }
 
-@keyframes rotate-phone-guide {
-  0%, 15% {
+.touch-game-surface {
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+@keyframes rotateHint {
+  0%, 18% {
     transform: rotate(0deg);
   }
-  50%, 75% {
+  50%, 80% {
     transform: rotate(-90deg);
   }
   100% {
@@ -64,6 +71,6 @@ body,
   }
 }
 
-.animate-rotate-phone {
-  animation: rotate-phone-guide 2.2s ease-in-out infinite;
+.animate-rotate-hint {
+  animation: rotateHint 2.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }

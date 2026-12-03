@@ -929,19 +929,25 @@ export class SniperGameEngine {
   // --- Internal Helpers ---
 
   private getTargetBaseDpr(quality: GraphicsQuality): number {
-    if (this.isSoftwareGl || quality === 'low') return 1;
-    const dpr = window.devicePixelRatio || 1;
-    if (quality === 'medium') {
-      return Math.min(dpr, this.isMobile ? 1.25 : 1.5);
+    if (this.isSoftwareGl) return 0.85;
+    if (this.isMobile) {
+      if (quality === 'low') return 0.8;
+      if (quality === 'medium') return 0.9;
+      return Math.min(window.devicePixelRatio || 1, 1.15);
     }
-    return Math.min(dpr, this.isMobile ? 1.65 : 2);
+    const dpr = window.devicePixelRatio || 1;
+    if (quality === 'low') return 1;
+    if (quality === 'medium') return Math.min(dpr, 1.25);
+    return Math.min(dpr, 1.5);
   }
 
   private applyGraphicsQuality(quality: GraphicsQuality): void {
     const effectiveDpr = Math.max(0.75, this.getTargetBaseDpr(quality) * this.adaptiveDprScale);
     this.renderer.setPixelRatio(effectiveDpr);
 
-    if (this.isSoftwareGl || quality === 'low') {
+    // Disable shadow map passes on mobile low/medium (matching Dungeon Zero's silky 60fps mobile shader budget)
+    const enableShadows = !this.isSoftwareGl && quality !== 'low' && (!this.isMobile || quality === 'high');
+    if (!enableShadows) {
       this.renderer.shadowMap.enabled = false;
       if (this.sunLight) this.sunLight.castShadow = false;
     } else {
